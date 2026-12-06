@@ -133,20 +133,24 @@ Standard close-to-close indicators fail in 24/7 crypto markets due to intrabar w
 1. **Kaufman Efficiency Ratio ($\text{ER}_n$, pure `rust_decimal`):**
    Measures directional smoothness versus path noise over $n = 14$ bars:
 
-   $$\text{ER}_{n,t} = \frac{|C_t - C_{t-n}|}{\sum_{i=t-n+1}^{t} |C_i - C_{i-1}|} \in [0, 1]$$
+   $$
+   \text{ER}_{n,t} = \frac{\lvert C_t - C_{t-n} \rvert}{\sum_{i=t-n+1}^{t} \lvert C_i - C_{i-1} \rvert} \in [0, 1]
+   $$
 
    Values near `1` indicate clean directional progression; values below `0.22` indicate whip-saw chop where trend-following breakouts fail.
 
 2. **Yang-Zhang OHLC Volatility ($\sigma_{\text{YZ}}$) & ATR Percentile ($P_{\text{ATR}}$):**
    Combines close-to-open variance ($\sigma_o^2$), open-to-close variance ($\sigma_c^2$), and drift-independent Rogers-Satchell range variance ($\sigma_{\text{RS}}^2$) over window $N$:
 
-   $$\sigma_{\text{YZ}}^2 = \sigma_o^2 + k\,\sigma_c^2 + (1 - k)\,\sigma_{\text{RS}}^2, \qquad k = \frac{0.34}{1.34 + \frac{N + 1}{N - 1}}$$
+   $$
+   \sigma_{\text{YZ}}^2 = \sigma_o^2 + k \sigma_c^2 + (1 - k) \sigma_{\text{RS}}^2, \qquad k = \frac{0.34}{1.34 + \frac{N + 1}{N - 1}}
+   $$
 
-   Both `atr_1d_percent` and $\sigma_{\text{YZ},1d}$ are ranked against their trailing 180-day empirical distributions to classify each symbol into one of four regimes:
-   - `compression` ($P_{\text{ATR}} < 15\%$): Low volatility coil; pullback entries disabled, only volume-confirmed squeeze breakouts eligible.
-   - `healthy_trend` ($15\% \le P_{\text{ATR}} \le 80\%$ and $\text{ER}_{14} \ge 0.28$): Full trend-continuation scoring enabled.
-   - `choppy_range` ($15\% \le P_{\text{ATR}} \le 80\%$ and $\text{ER}_{14} < 0.22$, `ADX(14) < 18`): Trend signals suppressed.
-   - `exhaustion_panic` ($P_{\text{ATR}} > 88\%$): Extreme volatility tail; new directional entries suppressed or penalized.
+   Both `atr_1d_percent` and $\sigma_{\text{YZ},1d}$ are ranked against their trailing 180-day empirical distributions ($P_{\text{ATR}} \in [0, 100]$) to classify each symbol into one of four regimes:
+   - `compression` ($P_{\text{ATR}} < 15$): Low volatility coil; pullback entries disabled, only volume-confirmed squeeze breakouts eligible.
+   - `healthy_trend` ($15 \le P_{\text{ATR}} \le 80$ and $\text{ER}_{14} \ge 0.28$): Full trend-continuation scoring enabled.
+   - `choppy_range` ($15 \le P_{\text{ATR}} \le 80$ and $\text{ER}_{14} < 0.22$, `ADX(14) < 18`): Trend signals suppressed.
+   - `exhaustion_panic` ($P_{\text{ATR}} > 88$): Extreme volatility tail; new directional entries suppressed or penalized.
 
 ### 4.3 Four-Factor Orthogonal Scoring Model (`mtf_structural_v1`)
 
@@ -155,9 +159,9 @@ To avoid double-counting collinear oscillators, the baseline model aggregates **
 | Factor Bucket | Max Points | Inputs (`1d` Structural Bias + `1h` Execution Trigger) | Scoring Logic (Long shown; Short is symmetric) |
 | --- | --- | --- | --- |
 | **1. Multi-Timeframe Trend** | **30** | `EMA(20)_1d`, `EMA(50)_1d`, `EMA(200)_1d`, `EMA(50)_1h`, ATR-normalized 5-day slope $S_{1d} = \frac{\text{EMA}_{20,1d}[t] - \text{EMA}_{20,1d}[t-5]}{\text{ATR}_{14,1d}}$ | `Close_1d > EMA50_1d > EMA200_1d` (`+12`), $S_{1d} \ge +0.20$ (`+10`, linear ramp from `0.05` to `0.25`), `Close_1h > EMA50_1h` and rising `EMA21_1h` (`+8`). |
-| **2. Structural Entry Timing** | **30** | Evaluates `max(PullbackSetup, SqueezeBreakoutSetup)`:<br>• **Setup A (Trend Pullback):** Price retraced within `[-0.5, +0.6] * ATR_1h` of `EMA(21)_1h`, `RSI(14)_1h` reset into `[42, 56]`, and `MACD_hist_1h` turned upward with a close above prior bar's high.<br>• **Setup B (Volatility Squeeze Breakout):** 20-bar Bollinger Bandwidth in bottom `25th` percentile (90d lookback), `Close_1h > DonchianHigh(20)`, and candle body-to-range ratio $\frac{|C - O|}{H - L} \ge 0.65$. | Confirmed Setup A or Setup B awards `22–30` points based on trigger cleanliness; unconfirmed mid-air entries score `0–10`. |
+| **2. Structural Entry Timing** | **30** | Evaluates `max(PullbackSetup, SqueezeBreakoutSetup)`:<br>• **Setup A (Trend Pullback):** Price retraced within `[-0.5, +0.6] * ATR_1h` of `EMA(21)_1h`, `RSI(14)_1h` reset into `[42, 56]`, and `MACD_hist_1h` turned upward with a close above prior bar's high.<br>• **Setup B (Volatility Squeeze Breakout):** 20-bar Bollinger Bandwidth in bottom `25th` percentile (90d lookback), `Close_1h > DonchianHigh(20)`, and candle body-to-range ratio $\frac{\lvert C - O \rvert}{H - L} \ge 0.65$. | Confirmed Setup A or Setup B awards `22–30` points based on trigger cleanliness; unconfirmed mid-air entries score `0–10`. |
 | **3. Regime & Path Efficiency** | **20** | 180-day $P_{\text{ATR}}$, daily/hourly `ADX(14)`, Kaufman $\text{ER}_{14,1d}$ and $\text{ER}_{14,1h}$ | $P_{\text{ATR}} \in [20, 78]$ (`+8`), $\text{ER}_{14,1h} \ge 0.30$ (`+6`), `ADX(14)_1d >= 22` with positive `DI+ - DI-` spread (`+6`). |
-| **4. Volume, Relative Strength & Positioning** | **20** | UTC hour-of-day normalized Relative Volume $\text{RVOL}_{1h} = \frac{QVol_{t}}{\text{Median}_{20}(QVol_{\text{same\_hour}})}$, 7-day volatility-adjusted excess return vs BTC ($\text{RS}_{\text{BTC}}$), perpetual `funding_rate` & 24h `OI` delta | Impulse bar $\text{RVOL}_{1h} \ge 1.35$ (or quiet pullback $\le 0.80$ before turn) (`+8`), $\text{RS}_{\text{BTC}} > 0$ for longs / $< 0$ for shorts (`+7`), neutral-to-favorable funding & non-divergent OI (`+5`). |
+| **4. Volume, Relative Strength & Positioning** | **20** | UTC hour-of-day normalized Relative Volume $\text{RVOL}_{1h} = \frac{QVol_{t}}{\text{Median}_{20}(QVol_{\text{hour}})}$, 7-day volatility-adjusted excess return vs BTC ($\text{RS}_{\text{BTC}}$), perpetual `funding_rate` & 24h `OI` delta | Impulse bar $\text{RVOL}_{1h} \ge 1.35$ (or quiet pullback $\le 0.80$ before turn) (`+8`), $\text{RS}_{\text{BTC}} > 0$ for longs / $< 0$ for shorts (`+7`), neutral-to-favorable funding & non-divergent OI (`+5`). |
 
 - **Publication threshold:** Only candidates with **$S_{\text{raw}} \ge 68$** and zero hard vetoes become active trade ideas.
 - **Structured bilingual explanations:** Every published idea stores an array of `Reason` objects (`factor_id`, `score`, `max_score`, `metric_snapshot`, `message_en`, `message_tr`) so neither the UI nor an LLM ever invents post-hoc technical rationales.
@@ -176,7 +180,7 @@ pub trait SignalModel: Send + Sync {
 Alongside `mtf_structural_v1`, Phase 3 implements two lightweight, pure-Rust forecasting baselines for head-to-head walk-forward comparison (requiring no Python runtime or external ML serving):
 
 1. **`ridge_arx_v1` ($L_2$-Regularized Linear Autoregression with Exogenous Factors):**
-   Fits closed-form Ridge weights $w = (X^\top X + \lambda I)^{-1} X^\top y$ on rolling training windows to forecast 24-hour ATR-standardized return $\hat{y}_{t+24} = \frac{C_{t+24} - C_t}{\text{ATR}_{1d,t}}$ from lagged standardized `1h`/`4h`/`24h` returns, Kaufman $\text{ER}_{14}$, $\ln(\text{RVOL})$, lagged BTC standardized return, and perpetual funding rate. Emits an idea only when $|\hat{y}_{t+24}|$ exceeds a walk-forward validated threshold (e.g. $+0.85\,\text{ATR}_{1d}$).
+   Fits closed-form Ridge weights $w = (X^\top X + \lambda I)^{-1} X^\top y$ on rolling training windows to forecast 24-hour ATR-standardized return $\hat{y}_{t+24} = \frac{C_{t+24} - C_t}{\text{ATR}_{1d,t}}$ from lagged standardized `1h`/`4h`/`24h` returns, Kaufman $\text{ER}_{14}$, $\ln(\text{RVOL})$, lagged BTC standardized return, and perpetual funding rate. Emits an idea only when $\lvert \hat{y}_{t+24} \rvert$ exceeds a walk-forward validated threshold (e.g. $+0.85 \cdot \text{ATR}_{1d}$).
 2. **`holt_damped_v1` (Damped-Trend Exponential Smoothing with Empirical Quantile Cones):**
    Applies Gardner-McKenzie damped linear exponential smoothing ($\phi \in [0.85, 0.96]$) on log-prices and estimates empirical residual quantiles ($P_{10}, P_{50}, P_{90}$) scaled by $\sigma_{\text{YZ}}$ to test whether directional skew exceeds `-1R / +2R` barriers.
 
@@ -186,7 +190,9 @@ A raw heuristic score of `82/100` is an **ordinal rank**, not an 82% probability
 
 Once a `strategy_id` accumulates resolved Triple-Barrier outcomes, the engine buckets raw scores into deciles/tiers (`68–74`, `75–82`, `83–100`) and computes the **Wilson 95% lower confidence bound** on empirical hit rate alongside net expectancy $E[R]$:
 
-$$p_{\text{Wilson}}^{-}(k, n) = \frac{\hat{p} + \frac{z^2}{2n} - z \sqrt{\frac{\hat{p}(1 - \hat{p})}{n} + \frac{z^2}{4n^2}}}{1 + \frac{z^2}{n}}, \qquad \hat{p} = \frac{k}{n}, \; z = 1.96$$
+$$
+p_{\text{Wilson}}^{-}(k, n) = \frac{\hat{p} + \frac{z^2}{2n} - z \sqrt{\frac{\hat{p}(1 - \hat{p})}{n} + \frac{z^2}{4n^2}}}{1 + \frac{z^2}{n}}, \qquad \hat{p} = \frac{k}{n}, \quad z = 1.96
+$$
 
 - Until a score bucket has at least $n = 30$ out-of-sample resolved ideas, the UI labels its confidence tier **`Unverified / Calibrating`** alongside the raw factor score (`78 / 100`) rather than claiming statistical confidence.
 
@@ -194,9 +200,11 @@ $$p_{\text{Wilson}}^{-}(k, n) = \frac{\hat{p} + \frac{z^2}{2n} - z \sqrt{\frac{\
 
 ## 5. Safe Futures Leverage Derivation (`engine/src/ideas/leverage.rs`)
 
-In [engine/src/risk/mod.rs](../engine/src/risk/mod.rs), position notional on both spot and futures is fixed by account equity $Q$, effective trade risk fraction $r = \frac{\min(\text{profile risk}, \text{class cap})}{100}$, and fractional stop distance $d = \frac{|E - S|}{E}$:
+In [engine/src/risk/mod.rs](../engine/src/risk/mod.rs), position notional on both spot and futures is fixed by account equity $Q$, effective trade risk fraction $r = \frac{\min(\text{profile risk}, \text{class cap})}{100}$, and fractional stop distance $d = \frac{\lvert E - S \rvert}{E}$ (with rounded base quantity $q$):
 
-$$\text{Notional} = \text{position\_size} \times E \le Q \cdot \frac{r}{d}$$
+$$
+\text{Notional} = q \times E \le Q \cdot \frac{r}{d}
+$$
 
 Crucially, **increasing integer leverage $L$ never increases position size or dollar profit on a winning trade**—it only shrinks `initial_margin = Notional / L` while pulling isolated `liquidation_price` closer to `stop`.
 
@@ -204,31 +212,41 @@ Crucially, **increasing integer leverage $L$ never increases position size or do
 
 In [engine/src/risk/mod.rs](../engine/src/risk/mod.rs) (`MAINTENANCE_MARGIN_RATE` $m = 0.005$, `LIQUIDATION_BUFFER_RATE` $b = 0.01$), the `liquidation_stop` rule requires the stop to clear estimated isolated liquidation by strictly more than $b \cdot E$ to achieve `Status::Pass`:
 
-- **Long ($\text{stop} = E(1 - d)$, $\text{liq} = \frac{E(L - 1)}{L(1 - m)}$):**
-  $$E(1 - d) - \frac{E(L - 1)}{L(1 - m)} > b \cdot E \implies L < \frac{1}{d + b + m(1 - d - b)}$$
+- **Long** ($\text{stop} = E(1 - d)$, $\text{liq} = \frac{E(L - 1)}{L(1 - m)}$):
 
-- **Short ($\text{stop} = E(1 + d)$, $\text{liq} = \frac{E(L + 1)}{L(1 + m)}$):**
-  $$\frac{E(L + 1)}{L(1 + m)} - E(1 + d) > b \cdot E \implies L < \frac{1}{d + b + m(1 + d + b)}$$
+  $$
+  E(1 - d) - \frac{E(L - 1)}{L(1 - m)} > b \cdot E \implies L < \frac{1}{d + b + m(1 - d - b)}
+  $$
 
-Let $L_{\text{liq\_pass}}(d, \text{side})$ be the largest integer strictly satisfying the inequality above (verified with exact `Decimal` cross-products, never float division). Because live perpetual markets experience mark-vs-last basis spikes, funding deductions and tiered maintenance rates, Metron applies a **safety haircut $\gamma = 0.65$** and hard **coin-class ceilings** ($L_{\text{class\_cap}}$: `core = 10`, `large = 5`, `small = 3`) well below Binance's `125x`:
+- **Short** ($\text{stop} = E(1 + d)$, $\text{liq} = \frac{E(L + 1)}{L(1 + m)}$):
 
-$$L_{\text{safe\_max}} = \min\Big(L_{\text{class\_cap}},\; L_{\text{exchange\_max}},\; \max\big(1, \lfloor \gamma \cdot L_{\text{liq\_pass}}(d, \text{side}) \rfloor\big)\Big)$$
+  $$
+  \frac{E(L + 1)}{L(1 + m)} - E(1 + d) > b \cdot E \implies L < \frac{1}{d + b + m(1 + d + b)}
+  $$
+
+Let $L_{\text{liq}}(d, \text{side})$ be the largest integer strictly satisfying the inequality above (verified with exact `Decimal` cross-products, never float division). Because live perpetual markets experience mark-vs-last basis spikes, funding deductions and tiered maintenance rates, Metron applies a **safety haircut $\gamma = 0.65$** and hard **coin-class ceilings** ($L_{\text{class}}$: `core = 10`, `large = 5`, `small = 3`) well below Binance's `125x`:
+
+$$
+L_{\text{safe}} = \min\Big(L_{\text{class}}, \quad L_{\text{exch}}, \quad \max\big(1, \lfloor \gamma \cdot L_{\text{liq}}(d, \text{side}) \rfloor\big)\Big)
+$$
 
 ### 5.2 Capital-Efficiency Lower Bound and Optimal Selection
 
 To allow `max_open_positions` ($N_{\max}$, default `5`) to coexist while keeping `20%` of equity as unencumbered fee/drawdown reserve, each position slot targets a maximum initial-margin lock of $m_{\text{slot}} = \frac{0.80}{N_{\max}}$ (e.g. `16%` of equity when $N_{\max} = 5$):
 
-$$L_{\min} = \max\left(1,\; \left\lceil \frac{\text{Notional}}{m_{\text{slot}} \cdot Q} \right\rceil\right)$$
+$$
+L_{\min} = \max\left(1, \left\lceil \frac{\text{Notional}}{m_{\text{slot}} \cdot Q} \right\rceil\right)
+$$
 
 **Deterministic Selection Rule:**
-1. **Normal case ($L_{\min} \le L_{\text{safe\_max}}$):** Choose **$L^* = L_{\min}$**. This selects the **lowest integer leverage** that keeps margin usage within the account's per-position slot while maximizing distance to liquidation.
-2. **Wide-stop / high-risk conflict ($L_{\min} > L_{\text{safe\_max}}$):** Set $L^* = L_{\text{safe\_max}}$. If `Notional / L*` still fits free cash, keep full size with a margin-share note; if `Notional / L*` exceeds available cash, recommend capping `quantity` to fit available margin rather than raising leverage into liquidation danger.
+1. **Normal case ($L_{\min} \le L_{\text{safe}}$):** Choose **$L^* = L_{\min}$**. This selects the **lowest integer leverage** that keeps margin usage within the account's per-position slot while maximizing distance to liquidation.
+2. **Wide-stop / high-risk conflict ($L_{\min} > L_{\text{safe}}$):** Set $L^* = L_{\text{safe}}$. If `Notional / L*` still fits free cash, keep full size with a margin-share note; if `Notional / L*` exceeds available cash, recommend capping `quantity` to fit available margin rather than raising leverage into liquidation danger.
 
 **Worked Verification (`BTCUSDT` Short, `core` class):**
 - Equity $Q = 10,000\text{ USDT}$, $N_{\max} = 5$ ($m_{\text{slot}} = 0.16$), effective risk $r = 0.015$ ($150\text{ USDT}$), daily ATR `2.5%` $\times 1.5 \implies d = 0.0375$ (`3.75%`).
 - $\text{Notional} = 10,000 \times (0.015 / 0.0375) = 4,000\text{ USDT}$ (`40%` of equity).
-- $L_{\text{liq\_pass}}(\text{short}) = \lfloor 1 / (0.0375 + 0.01 + 0.005 \times 1.0475) \rfloor = 18\text{x}$.
-- $L_{\text{safe\_max}} = \min(10, 125, \lfloor 18 \times 0.65 \rfloor) = \mathbf{10\text{x}}$.
+- $L_{\text{liq}}(\text{short}) = \lfloor 1 / (0.0375 + 0.01 + 0.005 \times 1.0475) \rfloor = 18\text{x}$.
+- $L_{\text{safe}} = \min(10, 125, \lfloor 18 \times 0.65 \rfloor) = \mathbf{10\text{x}}$.
 - $L_{\min} = \lceil 4,000 / 1,600 \rceil = \mathbf{3\text{x}}$.
 - **Selected Leverage $L^* = 3\text{x}$** (`initial_margin = 1,333.33 USDT`, estimated liquidation `+32.67%` above entry vs stop `+3.75%` above entry — passes every rule in `RiskService/Check` with zero cautions).
 
@@ -293,7 +311,9 @@ Metron prevents false corroboration in three deterministic steps:
 
 When a story cluster first appears at $t_0$ (`first_seen_at`), Go snapshots the live Redis price $P_{i,t_0}$ of each tagged asset alongside $P_{\text{BTC},t_0}$. On read, Metron computes the **Market-Adjusted Abnormal Return** and **ATR Excursion Ratio**:
 
-$$\text{AR}_i(t) = \frac{P_{i,t} - P_{i,t_0}}{P_{i,t_0}} - \beta_i \frac{P_{\text{BTC},t} - P_{\text{BTC},t_0}}{P_{\text{BTC},t_0}}, \qquad Z_{\text{move}} = \frac{|\text{AR}_i(t)|}{\text{ATR}_{1h,\%}}$$
+$$
+\text{AR}_i(t) = \frac{P_{i,t} - P_{i,t_0}}{P_{i,t_0}} - \beta_i \frac{P_{\text{BTC},t} - P_{\text{BTC},t_0}}{P_{\text{BTC},t_0}}, \qquad Z_{\text{move}} = \frac{\lvert \text{AR}_i(t) \rvert}{\text{NATR}_{1h}}
+$$
 
 When $Z_{\text{move}} \ge 2.0$, the news card flags **`Largely Priced In (>2.0x 1h ATR move since first report)`**, warning the user against chasing headline momentum late.
 
@@ -307,7 +327,9 @@ Linear correlation underestimates crypto crash risk: altcoins that exhibit $\bet
 
 `ScenarioService` in the Rust engine computes **Conditional Downside Beta** from trailing 60-day hourly returns conditioned on negative Bitcoin tail bars ($r_{\text{BTC}} < -\sigma_{\text{BTC}}$):
 
-$$\beta_i^- = \frac{\text{Cov}(r_i, r_{\text{BTC}} \mid r_{\text{BTC}} < -\sigma_{\text{BTC}})}{\text{Var}(r_{\text{BTC}} \mid r_{\text{BTC}} < -\sigma_{\text{BTC}})}$$
+$$
+\beta_i^- = \frac{\text{Cov}(r_i, r_{\text{BTC}} \mid r_{\text{BTC}} < -\sigma_{\text{BTC}})}{\text{Var}(r_{\text{BTC}} \mid r_{\text{BTC}} < -\sigma_{\text{BTC}})}
+$$
 
 For any preset macro scenario (**Optimistic**, **Base**, **Pessimistic**—e.g. dovish/neutral/hawkish FOMC or ETF inflow/outflow shock) or custom user shock (e.g. *"BTC -12%"*), the engine deterministically evaluates every open position in the account:
 - Projected mark price using $\beta_i^-$ for downside shocks and $\beta_i^+$ for upside shocks,
