@@ -19,6 +19,8 @@ Today Metron suggests a **stop** (ATR-based) and a **position size** for a trade
 - **Method.** Time-series analysis of the hourly and daily candles the engine already stores: trend (moving-average slope and crossovers), momentum, volatility regime (ATR percentile) and volume. Each idea carries a confidence score and the reasons behind it. Other methods, such as simple forecasting models, can be compared later through backtests.
 - **Guard rails.** An idea is only a suggestion: it is never sent automatically, it must pass the normal pre-trade check, and it is tried on paper accounts first. Ideas are recorded so their hit rate can be measured honestly. This is not investment advice.
 
+See [INTELLIGENCE.md](docs/INTELLIGENCE.md) for the full research specification, safe-leverage math, multi-source news verification, portfolio stress testing and eight-phase implementation plan.
+
 ## Running locally
 
 `task up` builds and starts Postgres, Redis, migrations, the Rust engine, the Go API and the Next.js web app through Docker Compose:
@@ -193,3 +195,4 @@ No code will be carried over from v1. What will be used as reference: the API co
 - [Feature list](docs/FEATURES.md)
 - [Architecture decisions](docs/ARCHITECTURE.md)
 - [First release roadmap](docs/ROADMAP.md)
+- [Experimental trade ideas and intelligence](docs/INTELLIGENCE.md)
