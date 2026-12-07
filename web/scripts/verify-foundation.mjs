@@ -248,6 +248,7 @@ const liveQuote = {
   symbol: "BTCUSDT", base_asset: "BTC", quote_asset: "USDT", coin_class: "core",
   price: "9007199254740993.125", change_24h_percent: "-2.10",
   quote_volume_24h: null, price_time: null, atr_percent: null, atr: null, suggested_stop_percent: null,
+  atr_percentile_180d: null, spot_spread_bps: null, spot_slippage_10k_bps: null, spot_depth_covers_10k: null, futures: null,
 };
 const originalFetch = globalThis.fetch;
 try {

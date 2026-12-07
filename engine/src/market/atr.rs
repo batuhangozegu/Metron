@@ -44,6 +44,52 @@ pub fn percent_of_close(atr: Decimal, close: Decimal) -> Option<Decimal> {
     Some((atr / close * Decimal::ONE_HUNDRED).round_dp(4))
 }
 
+/// ATR% as of every candle that has a full look-back, oldest first.
+///
+/// Entry `i` is the Wilder ATR as of that candle, as a percentage of its own
+/// close. The first entry needs `period + 1` candles.
+pub fn percent_series(candles: &[Candle], period: usize) -> Vec<Decimal> {
+    if period == 0 || candles.len() < period + 1 {
+        return Vec::new();
+    }
+    let n = Decimal::from(period);
+    let ranges: Vec<Decimal> = candles
+        .windows(2)
+        .map(|w| true_range(&w[1], w[0].close))
+        .collect();
+    let mut atr = ranges[..period].iter().sum::<Decimal>() / n;
+    let mut series = Vec::with_capacity(ranges.len() - period + 1);
+    series.extend(percent_of_close(atr, candles[period].close));
+    for (i, tr) in ranges.iter().enumerate().skip(period) {
+        atr = (atr * (n - Decimal::ONE) + tr) / n;
+        series.extend(percent_of_close(atr, candles[i + 1].close));
+    }
+    series
+}
+
+/// Fewest values a percentile rank is computed from.
+pub const MIN_PERCENTILE_VALUES: usize = 60;
+/// Trailing window the percentile ranks against.
+pub const PERCENTILE_WINDOW: usize = 180;
+
+/// Where the latest value sits among the last `window` values, 0 to 100.
+///
+/// `100 * (below + 0.5 * (equal - 1)) / (n - 1)`, with the latest value itself
+/// excluded from `equal`. `None` with fewer than [`MIN_PERCENTILE_VALUES`].
+pub fn percentile_of_latest(values: &[Decimal], window: usize) -> Option<Decimal> {
+    let start = values.len().saturating_sub(window);
+    let values = &values[start..];
+    let latest = *values.last()?;
+    if values.len() < MIN_PERCENTILE_VALUES {
+        return None;
+    }
+    let below = values.iter().filter(|v| **v < latest).count();
+    let equal = values.iter().filter(|v| **v == latest).count();
+    let rank = Decimal::from(below) + Decimal::new(5, 1) * Decimal::from(equal - 1);
+    let span = Decimal::from(values.len() - 1);
+    Some((rank * Decimal::ONE_HUNDRED / span).round_dp(2))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -120,5 +166,50 @@ mod tests {
             Some(dec!(2.4108))
         );
         assert_eq!(percent_of_close(dec!(1), Decimal::ZERO), None);
+    }
+
+    #[test]
+    fn percent_series_matches_wilder_at_every_step() {
+        let candles: Vec<_> = (0..40)
+            .map(|i| {
+                let wiggle = Decimal::from(i % 5);
+                candle(dec!(105) + wiggle, dec!(95), dec!(100) + wiggle)
+            })
+            .collect();
+        let series = percent_series(&candles, PERIOD);
+        assert_eq!(series.len(), 40 - PERIOD);
+        for (k, got) in series.iter().enumerate() {
+            let upto = &candles[..=PERIOD + k];
+            let want = percent_of_close(wilder(upto, PERIOD).unwrap(), upto[PERIOD + k].close);
+            assert_eq!(Some(*got), want);
+        }
+        assert!(percent_series(&candles[..PERIOD], PERIOD).is_empty());
+    }
+
+    #[test]
+    fn percentile_counts_ties_as_half() {
+        // 0..=99 then 50: 101 values, 50 below, one other equal.
+        let mut values: Vec<Decimal> = (0..100).map(Decimal::from).collect();
+        values.push(dec!(50));
+        assert_eq!(percentile_of_latest(&values, 180), Some(dec!(50.5)));
+    }
+
+    #[test]
+    fn percentile_extremes_and_flat_series() {
+        let rising: Vec<Decimal> = (0..100).map(Decimal::from).collect();
+        assert_eq!(percentile_of_latest(&rising, 180), Some(dec!(100)));
+        let falling: Vec<Decimal> = (0..100).rev().map(Decimal::from).collect();
+        assert_eq!(percentile_of_latest(&falling, 180), Some(dec!(0)));
+        let flat = vec![dec!(2); 80];
+        assert_eq!(percentile_of_latest(&flat, 180), Some(dec!(50)));
+    }
+
+    #[test]
+    fn percentile_uses_only_the_window_and_needs_enough_values() {
+        let short: Vec<Decimal> = (0..59).map(Decimal::from).collect();
+        assert_eq!(percentile_of_latest(&short, 180), None);
+        let long: Vec<Decimal> = (0..300).map(Decimal::from).collect();
+        assert_eq!(percentile_of_latest(&long, 60), Some(dec!(100)));
+        assert_eq!(percentile_of_latest(&[], 180), None);
     }
 }

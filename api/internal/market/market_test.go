@@ -69,6 +69,49 @@ func TestPresent(t *testing.T) {
 	}
 }
 
+func TestPresentIntelligenceFields(t *testing.T) {
+	yes, lev := true, int32(50)
+	next := time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC)
+	got := present(Symbol{
+		Symbol: "PEPEUSDT", ATRPercentile: ptr("87.5000"), SpotSpreadBPS: ptr("1.20"),
+		SpotSlippage10kBPS: ptr("3.4000"), SpotDepthCovers10k: &yes,
+		Futures: &FuturesRow{
+			Symbol: "1000PEPEUSDT", ContractMultiplier: "1000",
+			MarkPrice: ptr("0.0123400"), IndexPrice: ptr("0.0123000"), FundingRate: ptr("0.00010000"),
+			NextFundingAt: &next, OpenInterestUSDT: ptr("1100"), OpenInterestUSDT24hAgo: ptr("1000"),
+			MaxLeverage: &lev, TickSize: ptr("0.0000010"), UpdatedAt: next,
+		},
+	}, nil)
+	if *got.ATRPercentile180d != "87.5" || *got.SpotSpreadBPS != "1.2" || *got.SpotSlippage10kBPS != "3.4" || !*got.SpotDepthCovers10k {
+		t.Fatalf("spot fields: %+v", got)
+	}
+	f := got.Futures
+	if f == nil || f.Symbol != "1000PEPEUSDT" || f.ContractMultiplier != "1000" ||
+		*f.MarkPrice != "0.0000123400" && *f.MarkPrice != "0.00001234" || *f.IndexPrice != "0.0000123" ||
+		*f.FundingRatePercent != "0.0100" || *f.NextFundingAt != "2026-12-08T00:00:00Z" ||
+		*f.OpenInterestChange24hPercent != "10.00" || *f.MaxLeverage != 50 || *f.TickSize != "0.000001" ||
+		f.UpdatedAt != "2026-12-08T00:00:00Z" || f.SpreadBPS != nil || f.MinNotional != nil {
+		a, _ := json.Marshal(f)
+		t.Fatalf("futures: %s", a)
+	}
+}
+
+func TestPresentFuturesNulls(t *testing.T) {
+	if present(Symbol{}, nil).Futures != nil {
+		t.Fatal("no futures row must be null")
+	}
+	for _, ago := range []*string{nil, ptr("0"), ptr("-5"), ptr("bad")} {
+		f := present(Symbol{Futures: &FuturesRow{Symbol: "BTCUSDT", ContractMultiplier: "1", OpenInterestUSDT: ptr("10"), OpenInterestUSDT24hAgo: ago}}, nil).Futures
+		if f.OpenInterestChange24hPercent != nil || f.MarkPrice != nil || f.FundingRatePercent != nil {
+			t.Fatalf("expected nulls for ago=%v: %+v", ago, f)
+		}
+	}
+	f := present(Symbol{Futures: &FuturesRow{Symbol: "BTCUSDT", ContractMultiplier: "1", MarkPrice: ptr("64000.5")}}, nil).Futures
+	if *f.MarkPrice != "64000.5" || f.OpenInterestUSDT != nil {
+		t.Fatalf("%+v", f)
+	}
+}
+
 type fakeSymbols struct {
 	rows []Symbol
 	err  error

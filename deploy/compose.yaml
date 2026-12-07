@@ -68,6 +68,7 @@ services:
       LARGE_CAP_MIN_DAILY_VOLUME: ${LARGE_CAP_MIN_DAILY_VOLUME:-10000000}
       BINANCE_REST_URL: ${BINANCE_REST_URL:-https://data-api.binance.vision}
       BINANCE_WS_URL: ${BINANCE_WS_URL:-wss://data-stream.binance.vision}
+      FUTURES_REST_URL: ${FUTURES_REST_URL:-https://fapi.binance.com}
     ports:
       - "127.0.0.1:${ENGINE_PORT:-9090}:9090"
     depends_on:

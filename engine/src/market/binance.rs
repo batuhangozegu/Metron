@@ -29,22 +29,19 @@ impl Rest {
         })
     }
 
-    /// The latest `limit` candles of `symbol`, oldest first. The last one is
-    /// usually still open; [`closed_only`] drops it.
+    /// Up to `limit` candles of `symbol` inside `window`, oldest first. The
+    /// last one is usually still open; [`closed_only`] drops it.
     pub async fn klines(
         &self,
         symbol: &str,
         interval: Interval,
+        window: Window,
         limit: u16,
     ) -> anyhow::Result<Vec<Candle>> {
         let response = self
             .http
             .get(format!("{}/api/v3/klines", self.base_url))
-            .query(&[
-                ("symbol", symbol),
-                ("interval", interval.as_str()),
-                ("limit", &limit.to_string()),
-            ])
+            .query(&kline_params(symbol, interval, window, limit))
             .send()
             .await
             .with_context(|| format!("klines request for {symbol}"))?;
@@ -56,6 +53,37 @@ impl Rest {
         }
         parse_klines(&body)
     }
+}
+
+/// Which candles a klines request asks for, as open times in ms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Window {
+    /// The latest candles.
+    Latest,
+    /// The candles ending at or before this open time (paging backwards).
+    EndingAt(i64),
+    /// The candles starting at or after this open time (paging forwards).
+    StartingAt(i64),
+}
+
+/// Query string of `/api/v3/klines`.
+pub fn kline_params(
+    symbol: &str,
+    interval: Interval,
+    window: Window,
+    limit: u16,
+) -> Vec<(&'static str, String)> {
+    let mut params = vec![
+        ("symbol", symbol.to_string()),
+        ("interval", interval.as_str().to_string()),
+        ("limit", limit.to_string()),
+    ];
+    match window {
+        Window::Latest => {}
+        Window::EndingAt(ms) => params.push(("endTime", ms.to_string())),
+        Window::StartingAt(ms) => params.push(("startTime", ms.to_string())),
+    }
+    params
 }
 
 /// A kline row as Binance sends it: a 12-element array of mixed types.
@@ -171,6 +199,23 @@ mod tests {
         assert_eq!(first.close, dec!(64882.87));
         assert_eq!(first.quote_volume, dec!(1420769295.2191779));
         assert_eq!(first.trades, 4401625);
+    }
+
+    #[test]
+    fn builds_kline_params() {
+        let p = |w| kline_params("BTCUSDT", Interval::Day, w, 1000);
+        let base = vec![
+            ("symbol", "BTCUSDT".to_string()),
+            ("interval", "1d".to_string()),
+            ("limit", "1000".to_string()),
+        ];
+        assert_eq!(p(Window::Latest), base);
+        let mut end = base.clone();
+        end.push(("endTime", "42".to_string()));
+        assert_eq!(p(Window::EndingAt(42)), end);
+        let mut start = base;
+        start.push(("startTime", "7".to_string()));
+        assert_eq!(p(Window::StartingAt(7)), start);
     }
 
     #[test]

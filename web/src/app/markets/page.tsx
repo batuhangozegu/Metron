@@ -1,7 +1,8 @@
 import { Suspense } from "react";
 import { ClassTag } from "@/components/metron/class-tag";
 import { PnL } from "@/components/metron/pnl";
-import { formatPercent } from "@/lib/format";
+import { formatAmount, formatPercent } from "@/lib/format";
+import { formatSignedPercent, fundingIsExtreme, volatilityState, volatilityTone } from "./_lib/market-signals";
 import { getLocale } from "@/lib/locale-server";
 import { getMessages, type Locale } from "@/lib/messages";
 import { AutoRefresh } from "./_components/auto-refresh";
@@ -18,6 +19,38 @@ async function LiveMarkets({ locale }: { locale: Locale }) {
   const cell = "border-t border-line px-3 py-1.5";
   const rows = markets.map((market) => {
     const pair = `${market.base_asset}/${market.quote_asset}`;
+    const missing = <span title={t("funding.none")}>{t("missing")}</span>;
+    // A stablecoin's volatility rank says nothing useful: its moves are noise around 1.
+    const percentile = market.coin_class === "stable" ? null : market.atr_percentile_180d;
+    const state = percentile === null ? null : volatilityState(percentile);
+    const volCell = percentile === null || state === null ? t("missing") : (
+      <span className={volatilityTone(state)} title={t(state === "normal" ? "volPct.title" : `volPct.title.${state}`, { value: formatAmount(percentile, 0, locale) })}>
+        {formatAmount(percentile, 0, locale)}{state !== "normal" && <span className="sr-only"> {t(`volPct.${state}`)}</span>}
+      </span>
+    );
+    const spreadCell = market.spot_depth_covers_10k === false
+      ? <span className="text-caution" title={t("spread.thin.title")}>{t("spread.thin")}</span>
+      : market.spot_spread_bps === null ? t("missing") : (
+        <span className="text-muted" title={market.spot_slippage_10k_bps === null
+          ? t("spread.title.noSlippage", { spread: formatAmount(market.spot_spread_bps, 1, locale) })
+          : t("spread.title", { spread: formatAmount(market.spot_spread_bps, 1, locale), slippage: formatAmount(market.spot_slippage_10k_bps, 1, locale) })}>
+          {formatAmount(market.spot_spread_bps, 1, locale)}
+        </span>
+      );
+    const futures = market.futures;
+    const funding = futures?.funding_rate_percent ?? null;
+    const fundingCell = futures === null || funding === null ? missing : (
+      <span className={fundingIsExtreme(funding) ? "text-caution" : "text-muted"}
+        title={t(fundingIsExtreme(funding) ? "funding.title.high" : "funding.title", { rate: formatSignedPercent(funding, 4, locale), symbol: futures.symbol })}>
+        {formatSignedPercent(funding, 4, locale)}
+      </span>
+    );
+    const oiChange = futures?.open_interest_change_24h_percent ?? null;
+    const oiCell = futures === null || oiChange === null ? missing : (
+      <span title={t("oi.title", { symbol: futures.symbol, change: formatSignedPercent(oiChange, 1, locale) })}>
+        <PnL value={oiChange} decimals={1} suffix={t("percentSuffix")} locale={locale} />
+      </span>
+    );
     return {
       pair,
       coinClass: market.coin_class,
@@ -34,6 +67,10 @@ async function LiveMarkets({ locale }: { locale: Locale }) {
             {market.coin_class === "stable" ? t("stop.none") : market.suggested_stop_percent === null ? t("missing") : formatPercent(market.suggested_stop_percent, 2, locale)}
           </td>
           <td className={`${cell} num text-muted`}>{market.quote_volume_24h === null ? t("missing") : formatVolume(market.quote_volume_24h, locale)}</td>
+          <td className={`${cell} num`}>{volCell}</td>
+          <td className={`${cell} num whitespace-nowrap`}>{spreadCell}</td>
+          <td className={`${cell} num hidden whitespace-nowrap lg:table-cell`}>{fundingCell}</td>
+          <td className={`${cell} num hidden whitespace-nowrap lg:table-cell`}>{oiCell}</td>
           <td className={`${cell} pr-6`}>
             <a href="/check" aria-label={t("checkPair", { pair })}
               className="inline-flex min-h-control items-center whitespace-nowrap rounded-control px-3.5 py-3 text-small font-medium underline hover:bg-raised">

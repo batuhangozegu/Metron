@@ -3,21 +3,26 @@
 use chrono::Utc;
 use rust_decimal::Decimal;
 use sqlx::PgPool;
+use tokio::sync::watch;
 use tracing::{info, warn};
 
-use super::binance::{Rest, closed_only};
+use super::binance::Rest;
 use super::classify::classify;
+use super::history;
 use super::store::{self, SymbolStats};
 use super::{Candle, Config, Interval, QUOTE_ASSET, atr};
 
-/// Daily candles fetched per sync: the class needs 30, ATR settles over ~60.
-const DAILY_LIMIT: u16 = 61;
-/// Hourly candles fetched per sync: one week.
-const HOURLY_LIMIT: u16 = 169;
+/// Daily candles read back for statistics: 180 ATR% values plus a settled
+/// ATR seed, with room to spare.
+const DAILY_LOAD: i64 = 260;
+/// Hourly candles read back for the hourly ATR (about eight days).
+const HOURLY_LOAD: i64 = 200;
 /// Days averaged for the volume that decides the coin class.
 const VOLUME_DAYS: usize = 30;
 
-pub async fn run(config: Config, rest: Rest, pool: PgPool) {
+/// Runs forever. `cycles` counts finished cycles, so other loops can wait for
+/// the first one (the symbol rows they update exist only after it).
+pub async fn run(config: Config, rest: Rest, pool: PgPool, cycles: watch::Sender<u64>) {
     let symbols = config.symbols();
     let mut timer = tokio::time::interval(config.sync_every);
     timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -37,6 +42,7 @@ pub async fn run(config: Config, rest: Rest, pool: PgPool) {
             }
         }
         info!(synced, total = config.base_assets.len(), "candle sync done");
+        cycles.send_modify(|n| *n += 1);
     }
 }
 
@@ -44,17 +50,19 @@ async fn sync_one(config: &Config, rest: &Rest, pool: &PgPool, base: &str) -> an
     let symbol = format!("{base}{QUOTE_ASSET}");
     let now = Utc::now();
 
-    let daily = closed_only(rest.klines(&symbol, Interval::Day, DAILY_LIMIT).await?, now);
-    let hourly = closed_only(
-        rest.klines(&symbol, Interval::Hour, HOURLY_LIMIT).await?,
-        now,
-    );
-    store::upsert_candles(pool, &symbol, Interval::Day, &daily).await?;
-    store::upsert_candles(pool, &symbol, Interval::Hour, &hourly).await?;
+    history::sync_candles(rest, pool, &symbol, Interval::Day).await?;
+    history::sync_candles(rest, pool, &symbol, Interval::Hour).await?;
+
+    let daily = store::load_candles(pool, &symbol, Interval::Day, DAILY_LOAD).await?;
+    let hourly = store::load_candles(pool, &symbol, Interval::Hour, HOURLY_LOAD).await?;
 
     let avg_daily_quote_volume = average_quote_volume(&daily, VOLUME_DAYS);
     let (atr_1d, atr_1d_percent) = atr_with_percent(&daily);
     let (atr_1h, atr_1h_percent) = atr_with_percent(&hourly);
+    let atr_1d_percentile = atr::percentile_of_latest(
+        &atr::percent_series(&daily, atr::PERIOD),
+        atr::PERCENTILE_WINDOW,
+    );
 
     store::upsert_symbol(
         pool,
@@ -71,6 +79,7 @@ async fn sync_one(config: &Config, rest: &Rest, pool: &PgPool, base: &str) -> an
             atr_period: atr::PERIOD as i32,
             atr_1d,
             atr_1d_percent,
+            atr_1d_percentile,
             atr_1h,
             atr_1h_percent,
             updated_at: now,

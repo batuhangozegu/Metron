@@ -73,7 +73,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .get_connection_manager()
         .await?;
     let rest = market::binance::Rest::new(&config.rest_url)?;
-    let sync = tokio::spawn(market::sync::run(config.clone(), rest, pool.clone()));
+    let (sync_cycles, sync_cycles_seen) = tokio::sync::watch::channel(0u64);
+    let sync = tokio::spawn(market::sync::run(
+        config.clone(),
+        rest,
+        pool.clone(),
+        sync_cycles,
+    ));
+    let telemetry = tokio::spawn(market::telemetry::run(
+        config.clone(),
+        pool.clone(),
+        sync_cycles_seen,
+    ));
     let ticker = tokio::spawn(market::ticker::run(config, redis.clone()));
     let engine = Engine::default();
     let stop_watcher = tokio::spawn(stops::run(pool.clone(), redis, engine.stops.clone()));
@@ -92,8 +103,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     sync.abort();
     ticker.abort();
+    telemetry.abort();
     stop_watcher.abort();
-    let _ = tokio::join!(sync, ticker, stop_watcher);
+    let _ = tokio::join!(sync, ticker, telemetry, stop_watcher);
     pool.close().await;
     result?;
 

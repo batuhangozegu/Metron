@@ -44,7 +44,7 @@ export function FilteredMarkets({ rows }: { rows: FilterableRow[] }) {
     </section>
     <Card className="overflow-hidden">
       <div role="region" aria-label={t("table.scroll")} tabIndex={0} className="overflow-x-auto">
-        <table id="markets-table" className="w-full min-w-[920px] border-collapse text-sm">
+        <table id="markets-table" className="w-full min-w-[1040px] lg:min-w-[1240px] border-collapse text-sm">
           <caption className="sr-only">{t("table.caption")}</caption>
           <thead>
             <tr className="text-right text-xs text-subtle">
@@ -55,12 +55,16 @@ export function FilteredMarkets({ rows }: { rows: FilterableRow[] }) {
               <th scope="col" className="px-3 py-3.5 text-left font-medium">{t("column.movement")} <span className="num">{t("column.movement.period")}</span>{t("column.movement.end")}</th>
               <th scope="col" className="px-3 py-3.5 font-medium">{t("column.stop")}</th>
               <th scope="col" className="px-3 py-3.5 font-medium"><span className="num">{t("column.change.period")}</span>{t("column.volume")}</th>
+              <th scope="col" title={t("column.volPct.hint")} className="px-3 py-3.5 font-medium">{t("column.volPct")}</th>
+              <th scope="col" title={t("column.spread.hint")} className="px-3 py-3.5 font-medium">{t("column.spread")}</th>
+              <th scope="col" title={t("column.funding.hint")} className="hidden px-3 py-3.5 font-medium lg:table-cell">{t("column.funding")}</th>
+              <th scope="col" title={t("column.oi.hint")} className="hidden px-3 py-3.5 font-medium lg:table-cell">{t("column.oi")}</th>
               <th scope="col" className="py-3.5 pr-6 pl-3 font-medium"><span className="sr-only">{t("column.action")}</span></th>
             </tr>
           </thead>
           <tbody>
             {visibleRows.map((row) => row.content)}
-            {visibleRows.length === 0 && <tr><td colSpan={8} className="border-t border-line px-6 py-8 text-center text-muted">{t("empty")}</td></tr>}
+            {visibleRows.length === 0 && <tr><td colSpan={12} className="border-t border-line px-6 py-8 text-center text-muted">{t("empty")}</td></tr>}
           </tbody>
         </table>
       </div>

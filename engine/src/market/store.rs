@@ -50,6 +50,101 @@ pub async fn upsert_candles(
     Ok(())
 }
 
+type CandleRow = (
+    DateTime<Utc>,
+    DateTime<Utc>,
+    Decimal,
+    Decimal,
+    Decimal,
+    Decimal,
+    Decimal,
+    Decimal,
+    i64,
+);
+
+/// The latest `limit` stored candles, oldest first.
+pub async fn load_candles(
+    pool: &PgPool,
+    symbol: &str,
+    interval: Interval,
+    limit: i64,
+) -> sqlx::Result<Vec<Candle>> {
+    let rows: Vec<CandleRow> = sqlx::query_as(
+        "SELECT open_time, close_time, open, high, low, close, volume, quote_volume, trades
+         FROM market.candles WHERE symbol = $1 AND interval = $2
+         ORDER BY open_time DESC LIMIT $3",
+    )
+    .bind(symbol)
+    .bind(interval.as_str())
+    .bind(limit)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .rev()
+        .map(|r| Candle {
+            open_time: r.0,
+            close_time: r.1,
+            open: r.2,
+            high: r.3,
+            low: r.4,
+            close: r.5,
+            volume: r.6,
+            quote_volume: r.7,
+            trades: r.8,
+        })
+        .collect())
+}
+
+/// Open time of the newest stored candle, if any.
+pub async fn last_open_time(
+    pool: &PgPool,
+    symbol: &str,
+    interval: Interval,
+) -> sqlx::Result<Option<DateTime<Utc>>> {
+    sqlx::query_scalar(
+        "SELECT max(open_time) FROM market.candles WHERE symbol = $1 AND interval = $2",
+    )
+    .bind(symbol)
+    .bind(interval.as_str())
+    .fetch_one(pool)
+    .await
+}
+
+/// Whether the one-time backfill of this pair and interval has finished.
+pub async fn is_backfilled(pool: &PgPool, symbol: &str, interval: Interval) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM market.history_backfills WHERE symbol = $1 AND interval = $2)",
+    )
+    .bind(symbol)
+    .bind(interval.as_str())
+    .fetch_one(pool)
+    .await
+}
+
+/// Marks the backfill finished; `oldest` is the earliest candle seen.
+pub async fn record_backfill(
+    pool: &PgPool,
+    symbol: &str,
+    interval: Interval,
+    oldest: Option<DateTime<Utc>>,
+    completed_at: DateTime<Utc>,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO market.history_backfills (symbol, interval, oldest_open_time, completed_at)
+         VALUES ($1, $2, $3, $4)
+         ON CONFLICT (symbol, interval) DO UPDATE SET
+             oldest_open_time = EXCLUDED.oldest_open_time, completed_at = EXCLUDED.completed_at",
+    )
+    .bind(symbol)
+    .bind(interval.as_str())
+    .bind(oldest)
+    .bind(completed_at)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 /// A pair's latest class and statistics.
 #[derive(Debug, Clone)]
 pub struct SymbolStats {
@@ -61,6 +156,8 @@ pub struct SymbolStats {
     pub atr_period: i32,
     pub atr_1d: Option<Decimal>,
     pub atr_1d_percent: Option<Decimal>,
+    /// Latest daily ATR% ranked against its trailing 180 values, 0-100.
+    pub atr_1d_percentile: Option<Decimal>,
     pub atr_1h: Option<Decimal>,
     pub atr_1h_percent: Option<Decimal>,
     pub updated_at: DateTime<Utc>,
@@ -70,8 +167,8 @@ pub async fn upsert_symbol(pool: &PgPool, s: &SymbolStats) -> sqlx::Result<()> {
     sqlx::query(
         "INSERT INTO market.symbols
              (symbol, base_asset, quote_asset, coin_class, avg_daily_quote_volume, atr_period,
-              atr_1d, atr_1d_percent, atr_1h, atr_1h_percent, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+              atr_1d, atr_1d_percent, atr_1h, atr_1h_percent, updated_at, atr_1d_percentile)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
          ON CONFLICT (symbol) DO UPDATE SET
              base_asset = EXCLUDED.base_asset, quote_asset = EXCLUDED.quote_asset,
              coin_class = EXCLUDED.coin_class,
@@ -79,7 +176,8 @@ pub async fn upsert_symbol(pool: &PgPool, s: &SymbolStats) -> sqlx::Result<()> {
              atr_period = EXCLUDED.atr_period,
              atr_1d = EXCLUDED.atr_1d, atr_1d_percent = EXCLUDED.atr_1d_percent,
              atr_1h = EXCLUDED.atr_1h, atr_1h_percent = EXCLUDED.atr_1h_percent,
-             updated_at = EXCLUDED.updated_at",
+             updated_at = EXCLUDED.updated_at,
+             atr_1d_percentile = EXCLUDED.atr_1d_percentile",
     )
     .bind(&s.symbol)
     .bind(&s.base_asset)
@@ -92,6 +190,7 @@ pub async fn upsert_symbol(pool: &PgPool, s: &SymbolStats) -> sqlx::Result<()> {
     .bind(s.atr_1h)
     .bind(s.atr_1h_percent)
     .bind(s.updated_at)
+    .bind(s.atr_1d_percentile)
     .execute(pool)
     .await?;
     Ok(())

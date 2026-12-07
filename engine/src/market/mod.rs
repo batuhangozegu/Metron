@@ -9,8 +9,12 @@
 pub mod atr;
 pub mod binance;
 pub mod classify;
+pub mod depth;
+pub mod futures;
+pub mod history;
 pub mod store;
 pub mod sync;
+pub mod telemetry;
 pub mod ticker;
 
 use std::time::Duration;
@@ -31,6 +35,7 @@ AAVE,INJ,TAO,ENA,HYPE,PEPE,WLD,OP,ARB,APT,TIA,PENDLE,SEI,FET,RENDER,ONDO,JUP,USD
 /// Binance's public market-data hosts: no API key, no account region checks.
 const DEFAULT_REST_URL: &str = "https://data-api.binance.vision";
 const DEFAULT_WS_URL: &str = "wss://data-stream.binance.vision";
+const DEFAULT_FUTURES_REST_URL: &str = "https://fapi.binance.com";
 
 /// A pair is large-cap when its 30-day mean daily USDT volume reaches this.
 const DEFAULT_LARGE_CAP_MIN_DAILY_VOLUME: i64 = 10_000_000;
@@ -65,6 +70,14 @@ impl Interval {
             Interval::Day => "1d",
         }
     }
+
+    /// Length of one candle.
+    pub fn duration(self) -> chrono::Duration {
+        match self {
+            Interval::Hour => chrono::Duration::hours(1),
+            Interval::Day => chrono::Duration::days(1),
+        }
+    }
 }
 
 /// Market data settings, read from the environment.
@@ -74,6 +87,8 @@ pub struct Config {
     pub redis_url: String,
     pub rest_url: String,
     pub ws_url: String,
+    /// Binance USDT-M futures REST host (keyless market data).
+    pub futures_rest_url: String,
     /// Base assets, e.g. `BTC`; each is traded against [`QUOTE_ASSET`].
     pub base_assets: Vec<String>,
     pub sync_every: Duration,
@@ -107,6 +122,7 @@ impl Config {
             redis_url: var("REDIS_URL").unwrap_or("redis://127.0.0.1:6379".into()),
             rest_url: var("BINANCE_REST_URL").unwrap_or(DEFAULT_REST_URL.into()),
             ws_url: var("BINANCE_WS_URL").unwrap_or(DEFAULT_WS_URL.into()),
+            futures_rest_url: var("FUTURES_REST_URL").unwrap_or(DEFAULT_FUTURES_REST_URL.into()),
             base_assets,
             sync_every: Duration::from_secs(sync_seconds.max(60)),
             large_cap_min_daily_volume,
