@@ -81,6 +81,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         pool.clone(),
         sync_cycles,
     ));
+    let ideas_publisher = tokio::spawn(ideas::publisher::run(
+        config.clone(),
+        pool.clone(),
+        sync_cycles_seen.clone(),
+    ));
     let telemetry = tokio::spawn(market::telemetry::run(
         config.clone(),
         pool.clone(),
@@ -105,8 +110,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     sync.abort();
     ticker.abort();
     telemetry.abort();
+    ideas_publisher.abort();
     stop_watcher.abort();
-    let _ = tokio::join!(sync, ticker, telemetry, stop_watcher);
+    let _ = tokio::join!(sync, ticker, telemetry, ideas_publisher, stop_watcher);
     pool.close().await;
     result?;
 

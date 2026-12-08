@@ -446,7 +446,6 @@ mod tests {
             hourly: Vec::new(),
             listing_complete: false,
             atr_1d: None,
-            atr_1d_percent: None,
             atr_1d_percentile: None,
             spot_book: good_book(),
             futures: Some(FuturesSnapshot {

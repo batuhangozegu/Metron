@@ -88,8 +88,6 @@ pub struct SymbolContext {
     pub listing_complete: bool,
     /// Stored daily Wilder ATR (market.symbols.atr_1d).
     pub atr_1d: Option<Decimal>,
-    /// Stored daily ATR% (market.symbols.atr_1d_percent).
-    pub atr_1d_percent: Option<Decimal>,
     /// Stored 180-day ATR% percentile, 0-100 (market.symbols.atr_1d_percentile).
     pub atr_1d_percentile: Option<Decimal>,
     pub spot_book: BookLiquidity,

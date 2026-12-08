@@ -722,7 +722,6 @@ mod tests {
             hourly: vec![],
             listing_complete: true,
             atr_1d: None,
-            atr_1d_percent: None,
             atr_1d_percentile: None,
             spot_book: Default::default(),
             futures: fut,
