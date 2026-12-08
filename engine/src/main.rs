@@ -1,5 +1,6 @@
 //! Metron risk engine: market data ingestion and gRPC risk services.
 
+mod ideas;
 mod market;
 mod risk;
 mod stops;

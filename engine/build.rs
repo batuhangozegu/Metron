@@ -12,6 +12,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &[
             "../proto/metron/engine/v1/engine.proto",
             "../proto/metron/engine/v1/risk.proto",
+            "../proto/metron/engine/v1/ideas.proto",
         ],
         &["../proto"],
     )?;

@@ -1,0 +1,127 @@
+syntax = "proto3";
+
+package metron.engine.v1;
+
+import "metron/engine/v1/risk.proto";
+
+// Experimental trade ideas (docs/INTELLIGENCE.md sections 4, 5 and 11.2).
+// Read-only: never submits an order or writes user data.
+service IdeasService {
+  // Active, unexpired ideas, best score first. With an account context the
+  // engine also sizes each idea for that account, picks the safe leverage
+  // and runs the same rules as RiskService/Check.
+  rpc ListIdeas(ListIdeasRequest) returns (ListIdeasResponse);
+}
+
+// Trusted account state, supplied by Go from the authenticated owner's
+// account, never from the public client.
+message IdeaAccount {
+  // Rounded down to 8 decimals.
+  string account_equity = 1;
+  RiskProfile risk_profile = 2;
+  Activity activity = 3;
+  // Open spot entry notional per coin class ("core", "large", "small"),
+  // rounded up to 8 decimals. Missing classes count as zero.
+  map<string, string> class_holdings = 4;
+}
+
+message ListIdeasRequest {
+  // "spot" or "futures".
+  string market = 1;
+  // Optional USDT pair filter, e.g. "BTCUSDT".
+  optional string symbol = 2;
+  optional IdeaAccount account = 3;
+  // Latest prices by pair from Go's live tickers. A pair without a price is
+  // previewed at the idea's reference entry.
+  map<string, string> live_prices = 4;
+}
+
+message IdeaReason {
+  // "mtf_trend", "entry_timing", "regime_efficiency", "volume_positioning".
+  string factor_id = 1;
+  uint32 score = 2;
+  uint32 max_score = 3;
+  // Decimal strings of the inputs behind the score.
+  map<string, string> metrics = 4;
+  string message_en = 5;
+  string message_tr = 6;
+}
+
+message LeverageSelection {
+  // L*: the lowest leverage that keeps the margin inside one position slot,
+  // never above l_safe.
+  uint32 recommended = 1;
+  uint32 l_min = 2;
+  uint32 l_safe = 3;
+  uint32 l_liquidation = 4;
+  uint32 l_class = 5;
+  // True when even l_safe needs more margin than one slot allows.
+  bool slot_exceeded = 6;
+  string note_en = 7;
+  string note_tr = 8;
+}
+
+message Idea {
+  string id = 1;
+  string symbol = 2;
+  string market = 3;
+  string side = 4;
+  string strategy_id = 5;
+  uint32 raw_score = 6;
+  // "unverified" until the score tier has 30 resolved ideas (phase 3).
+  string confidence_tier = 7;
+  string regime = 8;
+  // "pullback", "squeeze" or "none".
+  string setup = 9;
+  string coin_class = 10;
+  string reference_entry = 11;
+  string atr = 12;
+  string stop_price = 13;
+  string target_price = 14;
+  // From the stop distance at publication; 1 for spot.
+  uint32 max_safe_leverage = 15;
+  repeated IdeaReason reasons = 16;
+  // UTC RFC3339.
+  string published_at = 17;
+  string expires_at = 18;
+  string last_seen_at = 19;
+  uint32 last_raw_score = 20;
+
+  // Present only with an account context.
+  // Price the preview used: the live price, else reference_entry.
+  string preview_entry = 21;
+  // False when the live price is already beyond the stop or target.
+  bool actionable = 22;
+  optional LeverageSelection leverage = 23;
+  optional CheckResponse check = 24;
+}
+
+message MarketBackdrop {
+  // BTC daily ATR% percentile (180d) above 92 and close under a falling
+  // EMA(50)_1d: every spot long idea is halted (Retreat-to-Cash regime).
+  bool spot_longs_halted = 1;
+  string btc_atr_percentile = 2;
+  string btc_close = 3;
+  string btc_ema50 = 4;
+  bool btc_ema50_falling = 5;
+  string message_en = 6;
+  string message_tr = 7;
+}
+
+message RunSummary {
+  uint32 evaluated = 1;
+  uint32 published = 2;
+  uint32 refreshed = 3;
+  uint32 below_threshold = 4;
+  uint32 suppressed_by_regime = 5;
+  // Candidates stopped by each veto gate id.
+  map<string, uint32> vetoed = 6;
+}
+
+message ListIdeasResponse {
+  repeated Idea ideas = 1;
+  MarketBackdrop backdrop = 2;
+  // Latest scoring run for the requested market; empty before the first run.
+  string last_run_at = 3;
+  RunSummary last_run = 4;
+}
