@@ -12,6 +12,7 @@ pub mod classify;
 pub mod depth;
 pub mod futures;
 pub mod history;
+pub mod spot_filters;
 pub mod store;
 pub mod sync;
 pub mod telemetry;

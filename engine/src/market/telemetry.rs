@@ -13,6 +13,7 @@ use tracing::{info, warn};
 
 use super::depth::{self, Liquidity};
 use super::futures::{self, Contract};
+use super::spot_filters;
 use super::{Config, QUOTE_ASSET};
 
 /// Pause between requests, to stay far below Binance's rate limits.
@@ -69,6 +70,22 @@ async fn cycle(
             Err(e) => warn!(symbol, error = format!("{e:#}"), "spot depth failed"),
         }
         tokio::time::sleep(PAUSE).await;
+    }
+
+    // Tick sizes feed the liquidity veto's one-tick spread exemption.
+    match spot_filters::fetch_tick_sizes(spot_http, &config.rest_url, &config.symbols()).await {
+        Ok(ticks) => {
+            for (symbol, tick) in &ticks {
+                if let Err(e) = store_spot_tick(pool, symbol, *tick).await {
+                    warn!(
+                        symbol,
+                        error = format!("{e:#}"),
+                        "spot tick size store failed"
+                    );
+                }
+            }
+        }
+        Err(e) => warn!(error = format!("{e:#}"), "spot exchangeInfo failed"),
     }
 
     let contracts = match client.exchange_info(&config.base_assets).await {
@@ -217,6 +234,16 @@ async fn store_spot(pool: &PgPool, symbol: &str, l: &Liquidity) -> anyhow::Resul
     .bind(Utc::now())
     .execute(pool)
     .await?;
+    Ok(())
+}
+
+/// Stores the spot PRICE_FILTER tick; a pair without a row yet is skipped.
+async fn store_spot_tick(pool: &PgPool, symbol: &str, tick: Decimal) -> anyhow::Result<()> {
+    sqlx::query("UPDATE market.symbols SET spot_tick_size = $2 WHERE symbol = $1")
+        .bind(symbol)
+        .bind(tick)
+        .execute(pool)
+        .await?;
     Ok(())
 }
 
