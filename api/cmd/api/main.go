@@ -25,6 +25,7 @@ import (
 	"github.com/batuhangozegu/metron/api/internal/cryptobox"
 	enginev1 "github.com/batuhangozegu/metron/api/internal/gen/metron/engine/v1"
 	"github.com/batuhangozegu/metron/api/internal/health"
+	"github.com/batuhangozegu/metron/api/internal/ideas"
 	"github.com/batuhangozegu/metron/api/internal/market"
 	"github.com/batuhangozegu/metron/api/internal/portfolio"
 	"github.com/batuhangozegu/metron/api/internal/risk"
@@ -164,6 +165,7 @@ func run(log *slog.Logger) error {
 		alerts.Service{Store: alertStore, Symbols: symbols}.Mount(r)
 		accounts.Service{Store: accountStore, Live: liveService}.Mount(r)
 		riskService.Mount(r)
+		ideas.Service{Accounts: riskService.Accounts, Engine: enginev1.NewIdeasServiceClient(conn), Tickers: tickers}.Mount(r)
 		tradingService.Mount(r)
 		portfolioService.Mount(r)
 	})

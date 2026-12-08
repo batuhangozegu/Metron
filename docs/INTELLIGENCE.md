@@ -2,7 +2,7 @@
 
 6 December 2026
 
-Status: **Experimental specification. Phase 1 (deep history and futures telemetry) is built; phases 2–8 are planned.** Follows completion of first-release roadmap steps 0–8 in [ROADMAP.md](ROADMAP.md).
+Status: **Experimental specification. Phase 1 (deep history and futures telemetry) and phase 2 (signal engine, veto gates, safe leverage, `IdeasService` and `GET /v1/ideas`) are built; phases 3–8 are planned.** Follows completion of first-release roadmap steps 0–8 in [ROADMAP.md](ROADMAP.md).
 
 This document specifies **Metron Intelligence**: the architecture, mathematical models, security boundaries, data contracts and eight-phase implementation plan that unify the experimental trade-ideas outline in [README.md](../README.md#experimental-trade-ideas-planned-not-built) with the portfolio regime, correlation and trade-history commentary goals in [FEATURES.md](FEATURES.md).
 
@@ -121,10 +121,10 @@ Before a watched symbol receives a score, it must pass six binary safety gates. 
 
 1. **Data freshness & asset eligibility:** Latest closed `1h` candle must be at most 65 minutes old; `coin_class != stable`; minimum history of `200` daily bars (or full listing history if newer, minimum `60` daily bars) and `500` hourly bars must exist.
 2. **BTC systemic panic gate:** When `BTCUSDT` daily normalized ATR (`atr_1d_percent`) exceeds its trailing 180-day **92nd percentile** *and* `BTCUSDT` daily close sits below a falling `EMA(50)_1d`, **all Spot Buy (`long`) ideas are halted** across every altcoin, surfacing a *Retreat-to-Cash Regime* banner ([FEATURES.md](FEATURES.md#52-stablecoin-cash-role)).
-3. **Microstructure liquidity gate:** Top-of-book `spread_bps > 25` or `10,000 USDT` depth slippage `> 35 bps` vetoes the symbol to prevent stop cascades on thin books.
+3. **Microstructure liquidity gate:** Top-of-book `spread_bps > 25` or `10,000 USDT` depth slippage `> 35 bps` vetoes the symbol to prevent stop cascades on thin books. A spread of one price tick (within 5%) is exempt: it is the narrowest quote the book allows, not thinness (PEPE spot sits at ~27 bps purely from its tick). Missing or stale (> 2h) depth data also vetoes.
 4. **Perpetual funding crowding gate (USDT-M futures only):** Long ideas are vetoed when 8-hour `funding_rate > +0.05%` (overcrowded longs paying ~55%+ annualized carry); short ideas are vetoed when `funding_rate < -0.05%` (acute short-squeeze risk).
 5. **Overextension (anti-FOMO) gate:** If the latest `1h` close is already stretched more than `2.2 * ATR_1h` beyond `EMA(21)_1h` in the proposed direction, entry is vetoed until price mean-reverts or consolidates—preventing late entries with degraded reward-to-risk.
-6. **Event & corroborated hazard gate:** Active corroborated `hack_exploit`, `delisting`, `depeg` alerts on the asset, or scheduled Tier-1 macro releases (FOMC rate decision, US CPI print) within the next `120` minutes, pause fresh entries or cap verdict status at `caution`.
+6. **Event & corroborated hazard gate:** Active corroborated `hack_exploit`, `delisting`, `depeg` alerts on the asset, or scheduled Tier-1 macro releases (FOMC rate decision, US CPI print) within the next `120` minutes, pause fresh entries or cap verdict status at `caution`. The gate is built in phase 2 but receives no hazards until the phase 5 news pipeline feeds it.
 
 ### 4.2 Volatility and Trend-Efficiency Estimators
 
@@ -195,6 +195,15 @@ p_{\text{Wilson}}^{-}(k, n) = \frac{\hat{p} + \frac{z^2}{2n} - z \sqrt{\frac{\ha
 $$
 
 - Until a score bucket has at least $n = 30$ out-of-sample resolved ideas, the UI labels its confidence tier **`Unverified / Calibrating`** alongside the raw factor score (`78 / 100`) rather than claiming statistical confidence.
+
+### 4.6 Phase 2 As Built
+
+- `engine/src/ideas/publisher.rs` scores every watched pair 90 seconds after each market sync (so futures telemetry is fresh): spot `long`, and futures `long`/`short` for pairs with a perpetual. Vetoes run first; a vetoed candidate is not scored.
+- Regimes `choppy_range`, `exhaustion_panic` and `unknown` (no ATR percentile yet) publish nothing; `transitional` (the gaps between the bands in 4.2) is scored normally.
+- Unconfirmed entry setups score at most `6` of the `0–10` band. Futures funding/OI points use the perpetual's data for spot ideas too; pairs without a perpetual get `0` for that part.
+- Stops round outward to 8 decimals so the stored barrier is always accepted by `RiskService/Check`; targets are exactly `2R`.
+- Every run writes a `market.idea_runs` row (evaluated, published, refreshed, below threshold, suppressed by regime, vetoes per gate, BTC backdrop) that `GET /v1/ideas` returns as `last_run`, so an empty idea list is explained.
+- `IdeasService/ListIdeas` previews each idea at the live price (Go supplies prices), selects $L^*$ (section 5) for futures and returns the same `CheckResponse` as `/v1/risk/check`; ideas whose live price is already past the stop or target come back with `actionable: false`.
 
 ---
 

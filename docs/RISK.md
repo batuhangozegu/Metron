@@ -191,6 +191,15 @@ Go filters by owner and account UUID, accepting paper/USDT accounts, using
 `paper_balance` until mark-to-market equity exists. Unknown/foreign/unsupported
 accounts share 404. Engine deadline: four seconds within auth's five seconds.
 
+`GET /v1/ideas` (same session policy) lists active trade ideas.
+`?market=spot|futures[&symbol=BTCUSDT]` returns unsized ideas.
+`?account_id=<uuid>[&symbol=...]` also sends the owned account's equity, saved
+profile (or defaults), activity, open spot class holdings and live prices, so
+each idea carries `leverage` and the authoritative `check` (same shape as
+`POST /v1/risk/check`); both are `null` when unsized. Ideas are previews and
+are never written to `app.risk_checks`. Errors use `{code, error, error_tr}`:
+400 `invalid_input`, 404 `account_not_found`, 503 `ideas_unavailable`.
+
 Example for an account created with `"market":"futures"`:
 
 ```json
