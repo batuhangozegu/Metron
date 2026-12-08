@@ -104,6 +104,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 source: std::sync::Arc::new(pool.clone()),
             },
         ))
+        .add_service(pb::ideas_service_server::IdeasServiceServer::new(
+            ideas::grpc::Service { pool: pool.clone() },
+        ))
         .serve_with_shutdown(addr, shutdown_signal())
         .await;
 

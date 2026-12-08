@@ -8,8 +8,8 @@ use sqlx::PgPool;
 use tonic::{Request, Response, Status};
 
 use super::{
-    AccountMarket, Activity, Input, Market, Profile, QUANTITY_STEP, Side, calculate, parse_decimal,
-    parse_nonnegative_decimal, validate_symbol,
+    AccountMarket, Activity, Input, Market, Output, Profile, QUANTITY_STEP, Side, calculate,
+    parse_decimal, parse_nonnegative_decimal, validate_symbol,
 };
 use crate::market::classify::CoinClass;
 use crate::pb::{self, risk_service_server::RiskService};
@@ -54,12 +54,82 @@ pub struct Service {
     pub source: Arc<dyn MarketSource>,
 }
 
-fn decimal(value: Decimal) -> String {
+pub(crate) fn decimal(value: Decimal) -> String {
     value.normalize().to_string()
 }
 
-fn invalid(error: super::Error) -> Status {
+pub(crate) fn invalid(error: super::Error) -> Status {
     Status::invalid_argument(error.code())
+}
+
+/// Activity counters from the wire; blank decimals mean zero.
+pub(crate) fn activity_from_pb(activity: pb::Activity) -> Result<Activity, Status> {
+    let activity_decimal = |value: &str, field| {
+        if value.is_empty() {
+            Ok(Decimal::ZERO)
+        } else {
+            parse_nonnegative_decimal(value, field).map_err(invalid)
+        }
+    };
+    Ok(Activity {
+        open_risk_percent: activity_decimal(&activity.open_risk_percent, "open_risk_percent")?,
+        open_positions: activity.open_positions,
+        losing_trades_today: activity.losing_trades_today,
+        daily_loss_percent: activity_decimal(&activity.daily_loss_percent, "daily_loss_percent")?,
+        stopped_trades_this_week: activity.stopped_trades_this_week,
+        weekly_loss_percent: activity_decimal(
+            &activity.weekly_loss_percent,
+            "weekly_loss_percent",
+        )?,
+    })
+}
+
+/// Risk profile from the wire; blank or missing fields take the defaults.
+pub(crate) fn profile_from_pb(profile: pb::RiskProfile) -> Result<Profile, Status> {
+    let defaults = Profile::default();
+    let optional_decimal = |value: &str, default, field| {
+        if value.is_empty() {
+            Ok(default)
+        } else {
+            parse_decimal(value, field).map_err(invalid)
+        }
+    };
+    Ok(Profile {
+        total_open_risk_limit_percent: optional_decimal(
+            &profile.total_open_risk_limit_percent,
+            defaults.total_open_risk_limit_percent,
+            "total_open_risk_limit_percent",
+        )?,
+        max_open_positions: profile
+            .max_open_positions
+            .unwrap_or(defaults.max_open_positions),
+        max_losing_trades_today: profile
+            .max_losing_trades_today
+            .unwrap_or(defaults.max_losing_trades_today),
+        daily_loss_limit_percent: optional_decimal(
+            &profile.daily_loss_limit_percent,
+            defaults.daily_loss_limit_percent,
+            "daily_loss_limit_percent",
+        )?,
+        max_stopped_trades_this_week: profile
+            .max_stopped_trades_this_week
+            .unwrap_or(defaults.max_stopped_trades_this_week),
+        weekly_loss_limit_percent: optional_decimal(
+            &profile.weekly_loss_limit_percent,
+            defaults.weekly_loss_limit_percent,
+            "weekly_loss_limit_percent",
+        )?,
+        risk_percent: optional_decimal(
+            &profile.risk_per_trade_percent,
+            defaults.risk_percent,
+            "risk_per_trade_percent",
+        )?,
+        target_risk_reward: optional_decimal(
+            &profile.target_risk_reward,
+            defaults.target_risk_reward,
+            "target_risk_reward",
+        )?,
+    })
 }
 
 fn input(request: pb::CheckRequest) -> Result<Input, Status> {
@@ -69,22 +139,13 @@ fn input(request: pb::CheckRequest) -> Result<Input, Status> {
         "short" => Side::Short,
         _ => return Err(Status::invalid_argument("invalid_side")),
     };
-    let profile = request.risk_profile.unwrap_or_default();
-    let defaults = Profile::default();
-    let activity = request.activity.unwrap_or_default();
-    let optional_decimal = |value: &str, default, field| {
-        if value.is_empty() {
-            Ok(default)
-        } else {
-            parse_decimal(value, field).map_err(invalid)
-        }
-    };
-    let activity_decimal = |value: &str, field| {
-        if value.is_empty() {
-            Ok(Decimal::ZERO)
-        } else {
-            parse_nonnegative_decimal(value, field).map_err(invalid)
-        }
+    let profile = profile_from_pb(request.risk_profile.unwrap_or_default())?;
+    let activity = activity_from_pb(request.activity.unwrap_or_default())?;
+    let current_class_holding = if request.current_class_holding.is_empty() {
+        Decimal::ZERO
+    } else {
+        parse_nonnegative_decimal(&request.current_class_holding, "current_class_holding")
+            .map_err(invalid)?
     };
     Ok(Input {
         account_market: match request.market.as_str() {
@@ -93,24 +154,8 @@ fn input(request: pb::CheckRequest) -> Result<Input, Status> {
             _ => return Err(invalid(super::Error::InvalidMarket)),
         },
         leverage: request.leverage,
-        current_class_holding: activity_decimal(
-            &request.current_class_holding,
-            "current_class_holding",
-        )?,
-        activity: Activity {
-            open_risk_percent: activity_decimal(&activity.open_risk_percent, "open_risk_percent")?,
-            open_positions: activity.open_positions,
-            losing_trades_today: activity.losing_trades_today,
-            daily_loss_percent: activity_decimal(
-                &activity.daily_loss_percent,
-                "daily_loss_percent",
-            )?,
-            stopped_trades_this_week: activity.stopped_trades_this_week,
-            weekly_loss_percent: activity_decimal(
-                &activity.weekly_loss_percent,
-                "weekly_loss_percent",
-            )?,
-        },
+        current_class_holding,
+        activity,
         symbol: request.symbol,
         side,
         entry: parse_decimal(&request.entry_price, "entry_price").map_err(invalid)?,
@@ -121,44 +166,81 @@ fn input(request: pb::CheckRequest) -> Result<Input, Status> {
             .transpose()
             .map_err(invalid)?,
         equity: parse_decimal(&request.account_equity, "account_equity").map_err(invalid)?,
-        profile: Profile {
-            total_open_risk_limit_percent: optional_decimal(
-                &profile.total_open_risk_limit_percent,
-                defaults.total_open_risk_limit_percent,
-                "total_open_risk_limit_percent",
-            )?,
-            max_open_positions: profile
-                .max_open_positions
-                .unwrap_or(defaults.max_open_positions),
-            max_losing_trades_today: profile
-                .max_losing_trades_today
-                .unwrap_or(defaults.max_losing_trades_today),
-            daily_loss_limit_percent: optional_decimal(
-                &profile.daily_loss_limit_percent,
-                defaults.daily_loss_limit_percent,
-                "daily_loss_limit_percent",
-            )?,
-            max_stopped_trades_this_week: profile
-                .max_stopped_trades_this_week
-                .unwrap_or(defaults.max_stopped_trades_this_week),
-            weekly_loss_limit_percent: optional_decimal(
-                &profile.weekly_loss_limit_percent,
-                defaults.weekly_loss_limit_percent,
-                "weekly_loss_limit_percent",
-            )?,
-            risk_percent: if profile.risk_per_trade_percent.is_empty() {
-                defaults.risk_percent
-            } else {
-                parse_decimal(&profile.risk_per_trade_percent, "risk_per_trade_percent")
-                    .map_err(invalid)?
-            },
-            target_risk_reward: if profile.target_risk_reward.is_empty() {
-                defaults.target_risk_reward
-            } else {
-                parse_decimal(&profile.target_risk_reward, "target_risk_reward").map_err(invalid)?
-            },
-        },
+        profile,
     })
+}
+
+/// Turns a finished calculation into the wire response. Shared by
+/// `RiskService.Check` and the ideas preview so there is one implementation.
+pub(crate) fn check_response(
+    input: &Input,
+    class: CoinClass,
+    source_atr: Decimal,
+    output: Output,
+    market_updated_at: DateTime<Utc>,
+) -> pb::CheckResponse {
+    let count = |status| output.checks.iter().filter(|c| c.status == status).count() as u32;
+    let passed = count(super::Status::Pass);
+    let cautions = count(super::Status::Caution);
+    let failed = count(super::Status::Fail);
+    let verdict = if failed > 0 {
+        "fail"
+    } else if cautions > 0 {
+        "caution"
+    } else {
+        "pass"
+    };
+    pb::CheckResponse {
+        market: input.account_market.as_str().into(),
+        leverage: output.leverage,
+        liquidation_price: output.liquidation_price.map(decimal),
+        initial_margin: output.initial_margin.map(decimal),
+        symbol: input.symbol.clone(),
+        side: input.side.as_str().into(),
+        coin_class: class.as_str().into(),
+        entry_price: decimal(input.entry),
+        account_equity: decimal(input.equity),
+        atr: decimal(output.atr),
+        source_atr: decimal(source_atr),
+        atr_multiplier: decimal(output.rules.atr_multiplier),
+        suggested_stop: decimal(output.suggested_stop),
+        stop: decimal(output.stop),
+        stop_distance: decimal(output.distance),
+        stop_percent: decimal(output.stop_percent),
+        requested_risk_percent: decimal(input.profile.risk_percent),
+        risk_percent: decimal(output.risk_percent),
+        max_risk_percent: decimal(output.rules.max_risk_percent),
+        risk_amount: decimal(output.risk_amount),
+        quantity_step: decimal(QUANTITY_STEP),
+        position_size: decimal(output.position_size),
+        notional: decimal(output.notional),
+        actual_risk: decimal(output.actual_risk),
+        position_percent: decimal(output.position_percent),
+        max_position_percent: if input.account_market == AccountMarket::Spot {
+            decimal(output.rules.max_position_percent)
+        } else {
+            String::new()
+        },
+        target_risk_reward: decimal(input.profile.target_risk_reward),
+        target_price: decimal(output.target_price),
+        checks: output
+            .checks
+            .into_iter()
+            .map(|c| pb::RuleCheck {
+                rule_id: c.rule_id.into(),
+                status: c.status.as_str().into(),
+                values: c.values.into_iter().collect(),
+                message_en: c.message_en.into(),
+                message_tr: c.message_tr.into(),
+            })
+            .collect(),
+        verdict: verdict.into(),
+        allowed: failed == 0,
+        passed,
+        cautions,
+        failed,
+        market_updated_at: market_updated_at.to_rfc3339(),
+    }
 }
 
 #[tonic::async_trait]
@@ -195,78 +277,12 @@ impl RiskService for Service {
             },
         )
         .map_err(invalid)?;
-        let passed = output
-            .checks
-            .iter()
-            .filter(|c| c.status == super::Status::Pass)
-            .count() as u32;
-        let cautions = output
-            .checks
-            .iter()
-            .filter(|c| c.status == super::Status::Caution)
-            .count() as u32;
-        let failed = output
-            .checks
-            .iter()
-            .filter(|c| c.status == super::Status::Fail)
-            .count() as u32;
-        let verdict = if failed > 0 {
-            "fail"
-        } else if cautions > 0 {
-            "caution"
-        } else {
-            "pass"
-        };
-        Ok(Response::new(pb::CheckResponse {
-            market: input.account_market.as_str().into(),
-            leverage: output.leverage,
-            liquidation_price: output.liquidation_price.map(decimal),
-            initial_margin: output.initial_margin.map(decimal),
-            symbol: input.symbol,
-            side: input.side.as_str().into(),
-            coin_class: snapshot.class.as_str().into(),
-            entry_price: decimal(input.entry),
-            account_equity: decimal(input.equity),
-            atr: decimal(output.atr),
-            source_atr: decimal(atr),
-            atr_multiplier: decimal(output.rules.atr_multiplier),
-            suggested_stop: decimal(output.suggested_stop),
-            stop: decimal(output.stop),
-            stop_distance: decimal(output.distance),
-            stop_percent: decimal(output.stop_percent),
-            requested_risk_percent: decimal(input.profile.risk_percent),
-            risk_percent: decimal(output.risk_percent),
-            max_risk_percent: decimal(output.rules.max_risk_percent),
-            risk_amount: decimal(output.risk_amount),
-            quantity_step: decimal(QUANTITY_STEP),
-            position_size: decimal(output.position_size),
-            notional: decimal(output.notional),
-            actual_risk: decimal(output.actual_risk),
-            position_percent: decimal(output.position_percent),
-            max_position_percent: if input.account_market == AccountMarket::Spot {
-                decimal(output.rules.max_position_percent)
-            } else {
-                String::new()
-            },
-            target_risk_reward: decimal(input.profile.target_risk_reward),
-            target_price: decimal(output.target_price),
-            checks: output
-                .checks
-                .into_iter()
-                .map(|c| pb::RuleCheck {
-                    rule_id: c.rule_id.into(),
-                    status: c.status.as_str().into(),
-                    values: c.values.into_iter().collect(),
-                    message_en: c.message_en.into(),
-                    message_tr: c.message_tr.into(),
-                })
-                .collect(),
-            verdict: verdict.into(),
-            allowed: failed == 0,
-            passed,
-            cautions,
-            failed,
-            market_updated_at: snapshot.updated_at.to_rfc3339(),
-        }))
+        Ok(Response::new(check_response(
+            &input,
+            snapshot.class,
+            atr,
+            output,
+            snapshot.updated_at,
+        )))
     }
 }
