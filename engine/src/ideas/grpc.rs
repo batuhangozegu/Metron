@@ -166,7 +166,13 @@ pub fn idea_to_pb(idea: &StoredIdea) -> pb::Idea {
         side: idea.side.clone(),
         strategy_id: idea.strategy_id.clone(),
         raw_score: u32::try_from(idea.raw_score).unwrap_or(0),
-        confidence_tier: "unverified".into(),
+        confidence_tier: if idea.calibrated_win_prob_low.is_some() {
+            "calibrated"
+        } else {
+            "unverified"
+        }
+        .into(),
+        calibrated_win_prob_low: idea.calibrated_win_prob_low.map(dec).unwrap_or_default(),
         regime: idea.regime.clone(),
         setup: idea.setup.clone(),
         coin_class: idea.coin_class.clone(),
@@ -482,6 +488,7 @@ mod tests {
     fn idea_maps_to_the_wire() {
         let wire = idea_to_pb(&idea("long"));
         assert_eq!(wire.confidence_tier, "unverified");
+        assert_eq!(wire.calibrated_win_prob_low, "");
         assert_eq!(wire.raw_score, 72);
         assert_eq!(wire.last_raw_score, 75);
         assert_eq!(wire.stop_price, "97");
@@ -494,6 +501,15 @@ mod tests {
         assert_eq!(wire.reasons[0].metrics["adx"], "28");
         assert_eq!(wire.reasons[0].message_tr, "Yukarı.");
         assert!(wire.check.is_none() && wire.leverage.is_none());
+    }
+
+    #[test]
+    fn calibrated_idea_carries_its_wilson_bound() {
+        let mut calibrated = idea("long");
+        calibrated.calibrated_win_prob_low = Some(dec!(0.6269));
+        let wire = idea_to_pb(&calibrated);
+        assert_eq!(wire.confidence_tier, "calibrated");
+        assert_eq!(wire.calibrated_win_prob_low, "0.6269");
     }
 
     #[test]

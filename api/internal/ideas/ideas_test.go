@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -44,8 +45,21 @@ func (f fakeAccounts) RiskAccount(_ context.Context, user, id, _ string) (risk.A
 }
 
 type fakeEngine struct {
-	requests []*enginev1.ListIdeasRequest
-	err      error
+	requests   []*enginev1.ListIdeasRequest
+	scorecards []*enginev1.GetScorecardRequest
+	scorecard  *enginev1.GetScorecardResponse
+	err        error
+}
+
+func (f *fakeEngine) GetScorecard(_ context.Context, req *enginev1.GetScorecardRequest, _ ...grpc.CallOption) (*enginev1.GetScorecardResponse, error) {
+	f.scorecards = append(f.scorecards, req)
+	if f.err != nil {
+		return nil, f.err
+	}
+	if f.scorecard != nil {
+		return f.scorecard, nil
+	}
+	return &enginev1.GetScorecardResponse{}, nil
 }
 
 func (f *fakeEngine) ListIdeas(_ context.Context, req *enginev1.ListIdeasRequest, _ ...grpc.CallOption) (*enginev1.ListIdeasResponse, error) {
@@ -209,5 +223,101 @@ func TestEngineErrors(t *testing.T) {
 				t.Fatalf("%s", w.Body)
 			}
 		}
+	}
+}
+
+func TestScorecardRejections(t *testing.T) {
+	e := &fakeEngine{}
+	h := router(t, Service{Engine: e})
+	if w := get(h, "/v1/ideas/scorecard", false); w.Code != 401 {
+		t.Fatalf("got %d", w.Code)
+	}
+	for _, q := range []string{"?market=margin", "?strategy_id=Bad%20Id", "?strategy_id=" + strings.Repeat("a", 65)} {
+		w := get(h, "/v1/ideas/scorecard"+q, true)
+		var body map[string]string
+		_ = json.Unmarshal(w.Body.Bytes(), &body)
+		if w.Code != 400 || body["code"] != "invalid_input" || body["error_tr"] == "" {
+			t.Fatalf("%q: %d %s", q, w.Code, w.Body)
+		}
+	}
+	if len(e.scorecards) != 0 {
+		t.Fatal("engine called for invalid requests")
+	}
+}
+
+func TestScorecardForwardsFiltersAndNeedsNoAccount(t *testing.T) {
+	e := &fakeEngine{scorecard: &enginev1.GetScorecardResponse{Live: []*enginev1.StrategyScorecard{{
+		StrategyId: "mtf_structural_v1", Market: "spot", Window: "30d", Active: 2,
+		Overall: &enginev1.OutcomeStats{Resolved: 3, HitRate: "0.5"},
+		ByClass: map[string]*enginev1.OutcomeStats{"core": {Resolved: 3}},
+	}}}}
+	h := router(t, Service{Engine: e})
+	w := get(h, "/v1/ideas/scorecard?market=spot&strategy_id=mtf_structural_v1", true)
+	if w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	if len(e.scorecards) != 1 || e.scorecards[0].GetMarket() != "spot" || e.scorecards[0].GetStrategyId() != "mtf_structural_v1" {
+		t.Fatalf("%v", e.scorecards)
+	}
+	var body struct {
+		Live []struct {
+			StrategyID string `json:"strategy_id"`
+			Window     string `json:"window"`
+			Active     int    `json:"active"`
+			Overall    struct {
+				HitRate string `json:"hit_rate"`
+			} `json:"overall"`
+			Tiers   []json.RawMessage          `json:"tiers"`
+			ByClass map[string]json.RawMessage `json:"by_class"`
+		} `json:"live"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || len(body.Live) != 1 {
+		t.Fatalf("%v %s", err, w.Body)
+	}
+	got := body.Live[0]
+	if got.StrategyID != "mtf_structural_v1" || got.Window != "30d" || got.Active != 2 || got.Overall.HitRate != "0.5" || got.Tiers == nil || len(got.ByClass) != 1 {
+		t.Fatalf("%s", w.Body)
+	}
+
+	// No filters: the engine sees none.
+	e.scorecards = nil
+	if w := get(h, "/v1/ideas/scorecard", true); w.Code != 200 {
+		t.Fatalf("%d", w.Code)
+	}
+	if e.scorecards[0].Market != nil || e.scorecards[0].StrategyId != nil {
+		t.Fatalf("%v", e.scorecards[0])
+	}
+}
+
+func TestScorecardLatestBacktestIsNullWhenAbsent(t *testing.T) {
+	w := get(router(t, Service{Engine: &fakeEngine{}}), "/v1/ideas/scorecard", true)
+	var body map[string]json.RawMessage
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if string(body["latest_backtest"]) != "null" || string(body["live"]) != "[]" {
+		t.Fatalf("%s", w.Body)
+	}
+	e := &fakeEngine{scorecard: &enginev1.GetScorecardResponse{LatestBacktest: &enginev1.BacktestRun{Id: 7, Trigger: "manual"}}}
+	w = get(router(t, Service{Engine: e}), "/v1/ideas/scorecard", true)
+	if bytes.Contains(w.Body.Bytes(), []byte(`"latest_backtest":null`)) || !bytes.Contains(w.Body.Bytes(), []byte(`"trigger":"manual"`)) {
+		t.Fatalf("%s", w.Body)
+	}
+}
+
+func TestScorecardEngineErrors(t *testing.T) {
+	for code, want := range map[codes.Code]int{codes.Unavailable: 503, codes.Internal: 503, codes.InvalidArgument: 400} {
+		w := get(router(t, Service{Engine: &fakeEngine{err: status.Error(code, "x")}}), "/v1/ideas/scorecard", true)
+		if w.Code != want {
+			t.Fatalf("%v: %d", code, w.Code)
+		}
+		var body map[string]string
+		_ = json.Unmarshal(w.Body.Bytes(), &body)
+		if body["error_tr"] == "" || strings.Contains(body["error_tr"], "?") {
+			t.Fatalf("%s", w.Body)
+		}
+	}
+	if w := get(router(t, Service{}), "/v1/ideas/scorecard", true); w.Code != 503 {
+		t.Fatalf("%d", w.Code)
 	}
 }

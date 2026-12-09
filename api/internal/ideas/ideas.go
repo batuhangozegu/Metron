@@ -28,6 +28,7 @@ import (
 
 type Engine interface {
 	ListIdeas(context.Context, *enginev1.ListIdeasRequest, ...grpc.CallOption) (*enginev1.ListIdeasResponse, error)
+	GetScorecard(context.Context, *enginev1.GetScorecardRequest, ...grpc.CallOption) (*enginev1.GetScorecardResponse, error)
 }
 
 type Service struct {
@@ -37,8 +38,9 @@ type Service struct {
 }
 
 var (
-	uuid   = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
-	symbol = regexp.MustCompile(`^[A-Z0-9]{1,26}USDT$`)
+	uuid     = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+	symbol   = regexp.MustCompile(`^[A-Z0-9]{1,26}USDT$`)
+	strategy = regexp.MustCompile(`^[a-z0-9_]{1,64}$`)
 )
 
 func failure(w http.ResponseWriter, code int, id, en, tr string) {
@@ -55,7 +57,61 @@ func engineFailure(w http.ResponseWriter, err error) {
 }
 
 // Mount must be called in auth.HTTP.Mount's protected group.
-func (s Service) Mount(r chi.Router) { r.Get("/v1/ideas", s.list) }
+func (s Service) Mount(r chi.Router) {
+	r.Get("/v1/ideas", s.list)
+	r.Get("/v1/ideas/scorecard", s.scorecard)
+}
+
+// scorecard serves the engine's honest live outcome statistics. It needs a
+// session but no account.
+func (s Service) scorecard(w http.ResponseWriter, r *http.Request) {
+	if auth.UserFromContext(r.Context()).ID == "" {
+		failure(w, 401, "authentication_required", "Authentication required.", "Oturum açmanız gerekiyor.")
+		return
+	}
+	q := r.URL.Query()
+	marketName, strategyID := q.Get("market"), q.Get("strategy_id")
+	if (marketName != "" && marketName != "spot" && marketName != "futures") || (strategyID != "" && !strategy.MatchString(strategyID)) {
+		failure(w, 400, "invalid_input", "Use an optional market (spot or futures) and an optional strategy_id.", "İsteğe bağlı market (spot ya da futures) ve isteğe bağlı strategy_id kullanın.")
+		return
+	}
+	if s.Engine == nil {
+		engineFailure(w, status.Error(codes.Unavailable, ""))
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+	defer cancel()
+	request := &enginev1.GetScorecardRequest{}
+	if marketName != "" {
+		request.Market = &marketName
+	}
+	if strategyID != "" {
+		request.StrategyId = &strategyID
+	}
+	result, err := s.Engine.GetScorecard(ctx, request)
+	if err == nil && result == nil {
+		err = status.Error(codes.Unavailable, "empty scorecard response")
+	}
+	if err != nil {
+		engineFailure(w, err)
+		return
+	}
+	raw, err := (protojson.MarshalOptions{UseProtoNames: true, EmitUnpopulated: true}).Marshal(result)
+	var top map[string]json.RawMessage
+	if err == nil {
+		err = json.Unmarshal(raw, &top)
+	}
+	if err != nil {
+		engineFailure(w, err)
+		return
+	}
+	// protojson omits an unset optional message; the API contract says null.
+	if result.LatestBacktest == nil {
+		top["latest_backtest"] = json.RawMessage("null")
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	httpjson.Write(w, 200, top)
+}
 
 func (s Service) list(w http.ResponseWriter, r *http.Request) {
 	userID := auth.UserFromContext(r.Context()).ID
