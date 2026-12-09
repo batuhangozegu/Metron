@@ -11,6 +11,12 @@ service IdeasService {
   // engine also sizes each idea for that account, picks the safe leverage
   // and runs the same rules as RiskService/Check.
   rpc ListIdeas(ListIdeasRequest) returns (ListIdeasResponse);
+  // Honest live Triple-Barrier results (30d, 90d, all) per strategy and
+  // market, by score tier and coin class, plus the latest walk-forward run.
+  rpc GetScorecard(GetScorecardRequest) returns (GetScorecardResponse);
+  // Runs a purged walk-forward backtest now. Not exposed by the public API;
+  // the engine also runs one on a schedule.
+  rpc RunBacktest(RunBacktestRequest) returns (RunBacktestResponse);
 }
 
 // Trusted account state, supplied by Go from the authenticated owner's
@@ -68,7 +74,8 @@ message Idea {
   string side = 4;
   string strategy_id = 5;
   uint32 raw_score = 6;
-  // "unverified" until the score tier has 30 resolved ideas (phase 3).
+  // "unverified" until the idea's score tier has 30 resolved live ideas for
+  // its strategy and market, then "calibrated".
   string confidence_tier = 7;
   string regime = 8;
   // "pullback", "squeeze" or "none".
@@ -94,6 +101,10 @@ message Idea {
   bool actionable = 22;
   optional LeverageSelection leverage = 23;
   optional CheckResponse check = 24;
+
+  // Wilson 95% lower bound of the score tier's live hit rate when the idea
+  // was published; empty while unverified.
+  string calibrated_win_prob_low = 25;
 }
 
 message MarketBackdrop {
@@ -124,4 +135,108 @@ message ListIdeasResponse {
   // Latest scoring run for the requested market; empty before the first run.
   string last_run_at = 3;
   RunSummary last_run = 4;
+}
+
+// --- Phase 3: Triple-Barrier scorecard and walk-forward backtests ---------
+
+// Outcome statistics over a set of resolved ideas or simulated trades. A win
+// is net_r > 0. Decimal strings; empty when undefined (no trades, no losses).
+message OutcomeStats {
+  uint32 resolved = 1;
+  uint32 hit_target = 2;
+  uint32 hit_stop = 3;
+  uint32 expired = 4;
+  uint32 wins = 5;
+  string hit_rate = 6;
+  // Wilson 95% lower bound of the hit rate.
+  string wilson_low = 7;
+  // Mean net R after fees, spread, slippage and funding.
+  string expectancy_r = 8;
+  // Sum of winning net R over the absolute sum of losing net R.
+  string profit_factor = 9;
+  // Largest peak-to-trough fall of cumulative net R, as a positive number.
+  string max_drawdown_r = 10;
+  string avg_mfe_r = 11;
+  string avg_mae_r = 12;
+  string total_r = 13;
+}
+
+message ScoreTierStats {
+  // "68-74", "75-82" or "83-100".
+  string tier = 1;
+  // "unverified" below 30 resolved, else "calibrated".
+  string confidence_tier = 2;
+  OutcomeStats stats = 3;
+}
+
+message StrategyScorecard {
+  string strategy_id = 1;
+  // "spot" or "futures".
+  string market = 2;
+  // "30d", "90d" or "all", by resolved_at.
+  string window = 3;
+  OutcomeStats overall = 4;
+  repeated ScoreTierStats tiers = 5;
+  // Keyed by coin class: "core", "large", "small".
+  map<string, OutcomeStats> by_class = 6;
+  // Ideas still open (not windowed).
+  uint32 active = 7;
+}
+
+message GetScorecardRequest {
+  // Optional "spot" or "futures" filter.
+  optional string market = 1;
+  optional string strategy_id = 2;
+}
+
+message BacktestFold {
+  uint32 index = 1;
+  // UTC RFC3339. Train ends, then a 48h purge and a 24h embargo, then test.
+  string train_start = 2;
+  string train_end = 3;
+  string test_start = 4;
+  string test_end = 5;
+  OutcomeStats stats = 6;
+}
+
+message BacktestModelResult {
+  string strategy_id = 1;
+  string market = 2;
+  repeated BacktestFold folds = 3;
+  // All out-of-sample folds concatenated.
+  OutcomeStats out_of_sample = 4;
+  // "validated" when every promotion criterion holds, else
+  // "experimental_unproven".
+  string status = 5;
+  // Criteria that failed, e.g. "min_trades", "expectancy", "profit_factor",
+  // "max_drawdown", "min_folds".
+  repeated string failed_criteria = 6;
+  repeated ScoreTierStats tiers = 7;
+}
+
+message BacktestRun {
+  int64 id = 1;
+  string started_at = 2;
+  string finished_at = 3;
+  // "schedule" or "manual".
+  string trigger = 4;
+  repeated string symbols = 5;
+  repeated BacktestModelResult models = 6;
+}
+
+message GetScorecardResponse {
+  repeated StrategyScorecard live = 1;
+  // Absent before the first backtest run.
+  optional BacktestRun latest_backtest = 2;
+}
+
+message RunBacktestRequest {
+  // Empty means every registered comparison model.
+  repeated string strategy_ids = 1;
+  // Empty means every watched pair.
+  repeated string symbols = 2;
+}
+
+message RunBacktestResponse {
+  BacktestRun run = 1;
 }

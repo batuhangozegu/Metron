@@ -47,8 +47,14 @@ impl SignalModel for MtfStructuralV1 {
     }
 }
 
-/// Every model the publisher runs.
+/// Every model the publisher runs live.
 pub fn registry() -> Vec<Box<dyn SignalModel>> {
+    vec![Box::new(MtfStructuralV1)]
+}
+
+/// Every model the walk-forward backtester compares: the live model plus the
+/// forecasting baselines.
+pub fn comparison_models() -> Vec<Box<dyn SignalModel>> {
     vec![Box::new(MtfStructuralV1)]
 }
 

@@ -86,12 +86,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         pool.clone(),
         sync_cycles_seen.clone(),
     ));
+    let resolver = tokio::spawn(ideas::resolver::run(
+        config.clone(),
+        pool.clone(),
+        sync_cycles_seen.clone(),
+    ));
+    let backtests = tokio::spawn(ideas::backtest::run_scheduled(config.clone(), pool.clone()));
     let telemetry = tokio::spawn(market::telemetry::run(
         config.clone(),
         pool.clone(),
         sync_cycles_seen,
     ));
-    let ticker = tokio::spawn(market::ticker::run(config, redis.clone()));
+    let ticker = tokio::spawn(market::ticker::run(config.clone(), redis.clone()));
     let engine = Engine::default();
     let stop_watcher = tokio::spawn(stops::run(pool.clone(), redis, engine.stops.clone()));
 
@@ -105,7 +111,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             },
         ))
         .add_service(pb::ideas_service_server::IdeasServiceServer::new(
-            ideas::grpc::Service { pool: pool.clone() },
+            ideas::grpc::Service {
+                pool: pool.clone(),
+                config,
+            },
         ))
         .serve_with_shutdown(addr, shutdown_signal())
         .await;
@@ -114,8 +123,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     ticker.abort();
     telemetry.abort();
     ideas_publisher.abort();
+    resolver.abort();
+    backtests.abort();
     stop_watcher.abort();
-    let _ = tokio::join!(sync, ticker, telemetry, ideas_publisher, stop_watcher);
+    let _ = tokio::join!(
+        sync,
+        ticker,
+        telemetry,
+        ideas_publisher,
+        resolver,
+        backtests,
+        stop_watcher
+    );
     pool.close().await;
     result?;
 

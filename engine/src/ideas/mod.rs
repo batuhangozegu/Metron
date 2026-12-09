@@ -10,12 +10,16 @@
 //! the quarantined log estimators in [`volatility`], which quantize to six
 //! fractional digits before returning.
 
+pub mod backtest;
+pub mod baselines;
+pub mod calibration;
 pub mod features;
 pub mod grpc;
 pub mod indicators;
 pub mod leverage;
 pub mod publisher;
 pub mod regime;
+pub mod resolver;
 pub mod scorer;
 pub mod store;
 pub mod vetoes;
@@ -271,8 +275,8 @@ pub struct Candidate<'a> {
     pub side: Side,
 }
 
-/// A pluggable signal model (section 4.4). Phase 3 adds forecasting
-/// baselines behind the same trait.
+/// A pluggable signal model (section 4.4): `mtf_structural_v1` publishes
+/// live; the [`baselines`] are compared against it in backtests.
 pub trait SignalModel: Send + Sync {
     fn id(&self) -> &'static str;
     /// None when the model abstains (for example, a suppressed regime).

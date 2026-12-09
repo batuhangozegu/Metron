@@ -147,6 +147,9 @@ pub struct StoredIdea {
     pub expires_at: DateTime<Utc>,
     pub last_seen_at: DateTime<Utc>,
     pub last_raw_score: i32,
+    /// Wilson lower bound of the score tier's hit rate at publication;
+    /// None while the tier is unverified.
+    pub calibrated_win_prob_low: Option<Decimal>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -170,6 +173,7 @@ struct IdeaRow {
     expires_at: DateTime<Utc>,
     last_seen_at: DateTime<Utc>,
     last_raw_score: i32,
+    calibrated_win_prob_low: Option<Decimal>,
 }
 
 impl From<IdeaRow> for StoredIdea {
@@ -197,6 +201,7 @@ impl From<IdeaRow> for StoredIdea {
             expires_at: r.expires_at,
             last_seen_at: r.last_seen_at,
             last_raw_score: r.last_raw_score,
+            calibrated_win_prob_low: r.calibrated_win_prob_low,
         }
     }
 }
@@ -246,6 +251,11 @@ pub struct NewIdea {
     pub features: serde_json::Value,
     pub published_at: DateTime<Utc>,
     pub expires_at: DateTime<Utc>,
+    /// Wilson lower bound for the idea's score tier, None while unverified.
+    pub calibrated_win_prob_low: Option<Decimal>,
+    /// Liquidity of the idea's market at publication, charged at resolution.
+    pub entry_spread_bps: Option<Decimal>,
+    pub entry_slippage_bps: Option<Decimal>,
 }
 
 pub async fn insert_idea(pool: &PgPool, idea: &NewIdea) -> sqlx::Result<()> {
@@ -253,9 +263,10 @@ pub async fn insert_idea(pool: &PgPool, idea: &NewIdea) -> sqlx::Result<()> {
         "INSERT INTO market.signal_ideas
             (id, symbol, market, side, strategy_id, raw_score, regime, setup, coin_class,
              reference_entry, atr, stop_price, target_price, max_safe_leverage, reasons, features,
-             status, published_at, expires_at, last_seen_at, last_raw_score)
+             status, published_at, expires_at, last_seen_at, last_raw_score,
+             calibrated_win_prob_low, entry_spread_bps, entry_slippage_bps)
          VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
-                 $14::jsonb, $15::jsonb, 'active', $16, $17, $16, $5)",
+                 $14::jsonb, $15::jsonb, 'active', $16, $17, $16, $5, $18, $19, $20)",
     )
     .bind(&idea.symbol)
     .bind(&idea.market)
@@ -274,6 +285,9 @@ pub async fn insert_idea(pool: &PgPool, idea: &NewIdea) -> sqlx::Result<()> {
     .bind(idea.features.to_string())
     .bind(idea.published_at)
     .bind(idea.expires_at)
+    .bind(idea.calibrated_win_prob_low)
+    .bind(idea.entry_spread_bps)
+    .bind(idea.entry_slippage_bps)
     .execute(pool)
     .await?;
     Ok(())
@@ -330,7 +344,7 @@ pub async fn list_active(
         "SELECT id::text AS id, symbol, market, side, strategy_id, raw_score, regime,
                 setup, coin_class, reference_entry, atr, stop_price, target_price,
                 max_safe_leverage, reasons::text AS reasons, published_at, expires_at,
-                last_seen_at, last_raw_score
+                last_seen_at, last_raw_score, calibrated_win_prob_low
          FROM market.signal_ideas
          WHERE market = $1 AND status = 'active' AND expires_at > $2
            AND ($3::text IS NULL OR symbol = $3)

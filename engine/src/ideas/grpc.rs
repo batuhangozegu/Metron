@@ -22,6 +22,7 @@ use crate::risk::{
 
 pub struct Service {
     pub pool: PgPool,
+    pub config: crate::market::Config,
 }
 
 /// The authenticated owner's account state, parsed and validated.
@@ -394,6 +395,24 @@ impl IdeasService for Service {
             last_run: run.as_ref().and_then(|r| run_summary_from_run(r, market)),
         }))
     }
+
+    async fn get_scorecard(
+        &self,
+        request: Request<pb::GetScorecardRequest>,
+    ) -> Result<Response<pb::GetScorecardResponse>, Status> {
+        super::calibration::scorecard(&self.pool, request.into_inner())
+            .await
+            .map(Response::new)
+    }
+
+    async fn run_backtest(
+        &self,
+        request: Request<pb::RunBacktestRequest>,
+    ) -> Result<Response<pb::RunBacktestResponse>, Status> {
+        super::backtest::run_manual(&self.config, &self.pool, request.into_inner())
+            .await
+            .map(|run| Response::new(pb::RunBacktestResponse { run: Some(run) }))
+    }
 }
 
 #[cfg(test)]
@@ -435,6 +454,7 @@ mod tests {
             expires_at: at() + chrono::Duration::hours(48),
             last_seen_at: at() + chrono::Duration::hours(1),
             last_raw_score: 75,
+            calibrated_win_prob_low: None,
         }
     }
 
@@ -728,6 +748,16 @@ mod tests {
             pool: sqlx::postgres::PgPoolOptions::new()
                 .connect_lazy("postgres://u:p@127.0.0.1:1/none")
                 .unwrap(),
+            config: crate::market::Config {
+                database_url: "postgres://u:p@127.0.0.1:1/none".into(),
+                redis_url: String::new(),
+                rest_url: String::new(),
+                ws_url: String::new(),
+                futures_rest_url: String::new(),
+                base_assets: vec!["BTC".into()],
+                sync_every: std::time::Duration::from_secs(60),
+                large_cap_min_daily_volume: Decimal::ZERO,
+            },
         }
     }
 

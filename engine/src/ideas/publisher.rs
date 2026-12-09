@@ -261,6 +261,10 @@ pub fn build_idea(
             safe_max(b.distance_fraction, side, ctx.coin_class, exchange_max)
         }
     };
+    let book = match market {
+        AccountMarket::Spot => Some(&ctx.spot_book),
+        AccountMarket::Futures => ctx.futures.as_ref().map(|f| &f.book),
+    };
     Some(NewIdea {
         symbol: ctx.symbol.clone(),
         market: market.as_str().to_owned(),
@@ -279,6 +283,10 @@ pub fn build_idea(
         features: features_json(features, regime),
         published_at: now,
         expires_at: now + chrono::Duration::hours(IDEA_LIFETIME_HOURS),
+        // Set by `publish` from the live calibration (phase 3).
+        calibrated_win_prob_low: None,
+        entry_spread_bps: book.and_then(|b| b.spread_bps),
+        entry_slippage_bps: book.and_then(|b| b.slippage_10k_bps),
     })
 }
 
