@@ -55,7 +55,11 @@ pub fn registry() -> Vec<Box<dyn SignalModel>> {
 /// Every model the walk-forward backtester compares: the live model plus the
 /// forecasting baselines.
 pub fn comparison_models() -> Vec<Box<dyn SignalModel>> {
-    vec![Box::new(MtfStructuralV1)]
+    vec![
+        Box::new(MtfStructuralV1),
+        Box::new(super::baselines::RidgeArxV1),
+        Box::new(super::baselines::HoltDampedV1),
+    ]
 }
 
 // ---------------------------------------------------------------------------
