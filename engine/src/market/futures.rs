@@ -32,6 +32,13 @@ pub struct Premium {
     pub next_funding_at: Option<DateTime<Utc>>,
 }
 
+/// One settled funding payment, as a fraction per contract.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FundingPoint {
+    pub at: DateTime<Utc>,
+    pub rate: Decimal,
+}
+
 /// One open-interest history point, in USDT.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OiPoint {
@@ -88,6 +95,28 @@ impl Client {
                 .get(
                     "/futures/data/openInterestHist",
                     &[("symbol", symbol), ("period", "1h"), ("limit", "25")],
+                )
+                .await?,
+        )
+    }
+
+    /// Settled funding rates with funding time at or after `start_ms`,
+    /// oldest first, at most 1000 per call.
+    pub async fn funding_rates(
+        &self,
+        symbol: &str,
+        start_ms: i64,
+    ) -> anyhow::Result<Vec<FundingPoint>> {
+        let start = start_ms.to_string();
+        parse_funding_rates(
+            &self
+                .get(
+                    "/fapi/v1/fundingRate",
+                    &[
+                        ("symbol", symbol),
+                        ("startTime", start.as_str()),
+                        ("limit", "1000"),
+                    ],
                 )
                 .await?,
         )
@@ -266,6 +295,30 @@ pub fn value_24h_before_newest(points: &[OiPoint]) -> Option<Decimal> {
 }
 
 #[derive(Deserialize)]
+struct RawFunding {
+    #[serde(rename = "fundingTime")]
+    funding_time: i64,
+    #[serde(rename = "fundingRate")]
+    funding_rate: String,
+}
+
+/// Funding history sorted oldest first.
+pub fn parse_funding_rates(body: &str) -> anyhow::Result<Vec<FundingPoint>> {
+    let rows: Vec<RawFunding> = serde_json::from_str(body).context("parse fundingRate")?;
+    let mut points = rows
+        .into_iter()
+        .map(|r| {
+            Ok(FundingPoint {
+                at: millis(r.funding_time)?,
+                rate: decimal(&r.funding_rate)?,
+            })
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    points.sort_by_key(|p| p.at);
+    Ok(points)
+}
+
+#[derive(Deserialize)]
 struct RawDepth {
     bids: Vec<(String, String)>,
     asks: Vec<(String, String)>,
@@ -373,6 +426,23 @@ mod tests {
         let points = parse_open_interest_hist(&hist(10)).unwrap();
         assert_eq!(value_24h_before_newest(&points), None);
         assert_eq!(value_24h_before_newest(&[]), None);
+    }
+
+    #[test]
+    fn parses_funding_rates_oldest_first() {
+        let body = r#"[
+          {"symbol":"BTCUSDT","fundingTime":1767254400003,"fundingRate":"-0.00002500","markPrice":"67000.1"},
+          {"symbol":"BTCUSDT","fundingTime":1767225600000,"fundingRate":"0.00010000","markPrice":"66900"}]"#;
+        let points = parse_funding_rates(body).unwrap();
+        assert_eq!(points.len(), 2);
+        assert_eq!(points[0].rate, dec!(0.0001));
+        assert_eq!(
+            points[0].at,
+            Utc.timestamp_millis_opt(1_767_225_600_000).unwrap()
+        );
+        assert_eq!(points[1].rate, dec!(-0.000025));
+        assert!(parse_funding_rates("[]").unwrap().is_empty());
+        assert!(parse_funding_rates(r#"[{"fundingTime":1,"fundingRate":"x"}]"#).is_err());
     }
 
     #[test]

@@ -10,6 +10,7 @@ pub mod atr;
 pub mod binance;
 pub mod classify;
 pub mod depth;
+pub mod funding;
 pub mod futures;
 pub mod history;
 pub mod spot_filters;

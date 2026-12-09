@@ -433,7 +433,7 @@ async fn publish(
         store::refresh_idea(pool, &id, now, score).await?;
         return Ok(Outcome::Refreshed);
     }
-    let Some(idea) = build_idea(
+    let Some(mut idea) = build_idea(
         ctx,
         features,
         regime,
@@ -444,6 +444,24 @@ async fn publish(
         super::leverage::safe_max,
     ) else {
         return Ok(Outcome::NoBarriers);
+    };
+    idea.calibrated_win_prob_low = match super::calibration::calibrated_low(
+        pool,
+        signal.strategy_id,
+        market.as_str(),
+        signal.raw_score,
+    )
+    .await
+    {
+        Ok(low) => low,
+        Err(e) => {
+            warn!(
+                symbol = ctx.symbol,
+                error = %e,
+                "calibrated win probability unavailable"
+            );
+            None
+        }
     };
     store::insert_idea(pool, &idea).await?;
     Ok(Outcome::Published)

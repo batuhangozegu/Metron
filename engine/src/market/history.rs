@@ -16,8 +16,15 @@ use super::{Candle, Interval, store};
 const PAGE_LIMIT: u16 = 1000;
 /// Daily bars the backfill aims for (about 2.7 years).
 const DAILY_TARGET: usize = 1000;
-/// Hourly bars the backfill aims for (180 days).
-const HOURLY_TARGET: usize = 4320;
+/// Hourly bars the backfill aims for (one year, so walk-forward backtests
+/// have enough history).
+const HOURLY_TARGET: usize = 8760;
+/// The hourly target of phase 2 (180 days); rows recorded without a
+/// `target_bars` ran with it.
+const LEGACY_HOURLY_TARGET: usize = 4320;
+/// Slack when judging whether a finished backfill fell short of its target:
+/// the unclosed latest bar and a bar of rounding.
+const TARGET_SLACK_BARS: i32 = 2;
 /// Bars re-fetched before the newest stored one, to settle late corrections.
 const OVERLAP_BARS: i32 = 3;
 /// Courtesy pause between paged requests.
@@ -59,8 +66,74 @@ pub fn next_start_ms(newest: DateTime<Utc>) -> i64 {
     newest.timestamp_millis() + 1
 }
 
-/// Brings the stored candles of `symbol` up to date: backfills once, then
-/// syncs forward from the newest stored candle.
+/// What the last finished backfill of a pair and interval recorded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BackfillRecord {
+    pub oldest_open_time: Option<DateTime<Utc>>,
+    pub completed_at: DateTime<Utc>,
+    /// None on rows written before the target was recorded.
+    pub target_bars: Option<usize>,
+}
+
+/// What `sync_candles` does for one pair and interval.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackfillPlan {
+    /// Nothing stored or never finished: page back from now.
+    Full,
+    /// A smaller target was met earlier: page back from the oldest stored
+    /// candle until the current target.
+    Extend { oldest: DateTime<Utc> },
+    /// Complete: only sync forward.
+    Forward,
+}
+
+/// The target a record was backfilled against (NULL = the pre-phase-3 one).
+fn recorded_target(interval: Interval, record: &BackfillRecord) -> usize {
+    record.target_bars.unwrap_or(match interval {
+        Interval::Day => DAILY_TARGET,
+        Interval::Hour => LEGACY_HOURLY_TARGET,
+    })
+}
+
+/// Whether the recorded backfill needs no more history: it ran against the
+/// current target, or it ended short of its own target because the listing's
+/// first candle was reached (the oldest candle is newer than the target would
+/// have required).
+pub fn backfill_complete(interval: Interval, record: &BackfillRecord) -> bool {
+    let target = recorded_target(interval, record);
+    if target >= backfill_target(interval) {
+        return true;
+    }
+    match record.oldest_open_time {
+        None => true,
+        Some(oldest) => {
+            let required = record.completed_at - interval.duration() * target as i32;
+            oldest > required + interval.duration() * TARGET_SLACK_BARS
+        }
+    }
+}
+
+/// Decides between a full backfill, an extension and a forward sync.
+pub fn plan(
+    interval: Interval,
+    last_open: Option<DateTime<Utc>>,
+    record: Option<&BackfillRecord>,
+) -> BackfillPlan {
+    let (Some(_), Some(record)) = (last_open, record) else {
+        return BackfillPlan::Full;
+    };
+    if backfill_complete(interval, record) {
+        return BackfillPlan::Forward;
+    }
+    match record.oldest_open_time {
+        Some(oldest) => BackfillPlan::Extend { oldest },
+        None => BackfillPlan::Full,
+    }
+}
+
+/// Brings the stored candles of `symbol` up to date: backfills once (or
+/// extends an older, shallower backfill), then syncs forward from the newest
+/// stored candle.
 pub async fn sync_candles(
     rest: &Rest,
     pool: &PgPool,
@@ -68,27 +141,46 @@ pub async fn sync_candles(
     interval: Interval,
 ) -> anyhow::Result<()> {
     let last_open = store::last_open_time(pool, symbol, interval).await?;
-    let backfilled = store::is_backfilled(pool, symbol, interval).await?;
-    match last_open {
-        Some(last_open) if backfilled => {
+    let record = store::backfill_record(pool, symbol, interval).await?;
+    match plan(interval, last_open, record.as_ref()) {
+        BackfillPlan::Forward => {
+            let Some(last_open) = last_open else {
+                return Ok(());
+            };
             sync_forward(rest, pool, symbol, interval, last_open).await
         }
-        _ => backfill(rest, pool, symbol, interval).await,
+        BackfillPlan::Full => backfill(rest, pool, symbol, interval, None).await,
+        BackfillPlan::Extend { oldest } => {
+            let stored = store::count_candles(pool, symbol, interval).await?;
+            backfill(rest, pool, symbol, interval, Some((oldest, stored))).await?;
+            if let Some(last_open) = last_open {
+                sync_forward(rest, pool, symbol, interval, last_open).await?;
+            }
+            Ok(())
+        }
     }
 }
 
-/// Pages backwards from now until the target or the listing date is reached,
-/// storing each page, then records the backfill as done.
+/// Pages backwards until the target or the listing date is reached, storing
+/// each page, then records the backfill as done. A full backfill starts from
+/// now; an extension starts just before `extend = (oldest stored, stored
+/// count)` and only fetches the shortfall.
 async fn backfill(
     rest: &Rest,
     pool: &PgPool,
     symbol: &str,
     interval: Interval,
+    extend: Option<(DateTime<Utc>, usize)>,
 ) -> anyhow::Result<()> {
     let target = backfill_target(interval);
-    let mut window = Window::Latest;
-    let mut stored = 0;
-    let mut oldest: Option<DateTime<Utc>> = None;
+    let (mut window, mut stored, mut oldest) = match extend {
+        Some((oldest, stored)) => (
+            Window::EndingAt(previous_end_ms(oldest)),
+            stored,
+            Some(oldest),
+        ),
+        None => (Window::Latest, 0, None),
+    };
     while let Some(limit) = backfill_page_limit(target, stored) {
         let page = rest.klines(symbol, interval, window, limit).await?;
         let returned = page.len();
@@ -105,7 +197,7 @@ async fn backfill(
         window = Window::EndingAt(previous_end_ms(page_oldest));
         tokio::time::sleep(PAGE_PAUSE).await;
     }
-    store::record_backfill(pool, symbol, interval, oldest, Utc::now()).await?;
+    store::record_backfill(pool, symbol, interval, oldest, Utc::now(), target).await?;
     Ok(())
 }
 
@@ -148,7 +240,7 @@ mod tests {
     #[test]
     fn targets_per_interval() {
         assert_eq!(backfill_target(Interval::Day), 1000);
-        assert_eq!(backfill_target(Interval::Hour), 4320);
+        assert_eq!(backfill_target(Interval::Hour), 8760);
     }
 
     #[test]
@@ -187,5 +279,61 @@ mod tests {
             incremental_start_ms(t, Interval::Day),
             1_700_000_000_000 - 3 * 86_400_000
         );
+    }
+
+    fn at(days_ago: i64) -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(2026, 12, 1, 0, 0, 0).unwrap() - chrono::Duration::days(days_ago)
+    }
+
+    fn record(target: Option<usize>, oldest_days_ago: i64) -> BackfillRecord {
+        BackfillRecord {
+            oldest_open_time: Some(at(oldest_days_ago)),
+            completed_at: at(0),
+            target_bars: target,
+        }
+    }
+
+    #[test]
+    fn legacy_hourly_backfill_is_extended() {
+        // 4320 hourly bars = 180 days back, target NULL.
+        let r = record(None, 180);
+        assert!(!backfill_complete(Interval::Hour, &r));
+        assert_eq!(
+            plan(Interval::Hour, Some(at(0)), Some(&r)),
+            BackfillPlan::Extend { oldest: at(180) }
+        );
+    }
+
+    #[test]
+    fn young_listing_is_complete_despite_a_lower_target() {
+        // Only 40 days of history exist: the listing date was reached.
+        let r = record(None, 40);
+        assert!(backfill_complete(Interval::Hour, &r));
+        assert_eq!(
+            plan(Interval::Hour, Some(at(0)), Some(&r)),
+            BackfillPlan::Forward
+        );
+    }
+
+    #[test]
+    fn current_target_is_complete_and_daily_legacy_is_not_extended() {
+        assert!(backfill_complete(Interval::Hour, &record(Some(8760), 365)));
+        // Daily target is unchanged: NULL means 1,000, which is current.
+        assert!(backfill_complete(Interval::Day, &record(None, 1000)));
+    }
+
+    #[test]
+    fn plan_without_candles_or_record_is_full() {
+        assert_eq!(plan(Interval::Hour, None, None), BackfillPlan::Full);
+        let r = record(Some(8760), 365);
+        assert_eq!(plan(Interval::Hour, None, Some(&r)), BackfillPlan::Full);
+        assert_eq!(plan(Interval::Hour, Some(at(0)), None), BackfillPlan::Full);
+    }
+
+    #[test]
+    fn extension_fetches_only_the_shortfall() {
+        assert_eq!(backfill_page_limit(8760, 4320), Some(1000));
+        assert_eq!(backfill_page_limit(8760, 8000), Some(760));
+        assert_eq!(backfill_page_limit(8760, 8760), None);
     }
 }

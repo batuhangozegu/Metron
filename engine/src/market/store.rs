@@ -5,6 +5,7 @@ use rust_decimal::Decimal;
 use sqlx::PgPool;
 
 use super::classify::CoinClass;
+use super::history::BackfillRecord;
 use super::{Candle, Interval};
 
 /// Inserts closed candles, replacing any row with the same key.
@@ -79,21 +80,21 @@ pub async fn load_candles(
     .bind(limit)
     .fetch_all(pool)
     .await?;
-    Ok(rows
-        .into_iter()
-        .rev()
-        .map(|r| Candle {
-            open_time: r.0,
-            close_time: r.1,
-            open: r.2,
-            high: r.3,
-            low: r.4,
-            close: r.5,
-            volume: r.6,
-            quote_volume: r.7,
-            trades: r.8,
-        })
-        .collect())
+    Ok(rows.into_iter().rev().map(candle_from_row).collect())
+}
+
+fn candle_from_row(r: CandleRow) -> Candle {
+    Candle {
+        open_time: r.0,
+        close_time: r.1,
+        open: r.2,
+        high: r.3,
+        low: r.4,
+        close: r.5,
+        volume: r.6,
+        quote_volume: r.7,
+        trades: r.8,
+    }
 }
 
 /// Open time of the newest stored candle, if any.
@@ -122,24 +123,85 @@ pub async fn is_backfilled(pool: &PgPool, symbol: &str, interval: Interval) -> s
     .await
 }
 
-/// Marks the backfill finished; `oldest` is the earliest candle seen.
+/// The recorded backfill of this pair and interval, if one finished.
+pub async fn backfill_record(
+    pool: &PgPool,
+    symbol: &str,
+    interval: Interval,
+) -> sqlx::Result<Option<BackfillRecord>> {
+    type Row = (Option<DateTime<Utc>>, DateTime<Utc>, Option<i32>);
+    let row: Option<Row> = sqlx::query_as(
+        "SELECT oldest_open_time, completed_at, target_bars FROM market.history_backfills
+         WHERE symbol = $1 AND interval = $2",
+    )
+    .bind(symbol)
+    .bind(interval.as_str())
+    .fetch_optional(pool)
+    .await?;
+    Ok(
+        row.map(|(oldest_open_time, completed_at, target)| BackfillRecord {
+            oldest_open_time,
+            completed_at,
+            target_bars: target.and_then(|t| usize::try_from(t).ok()),
+        }),
+    )
+}
+
+/// Number of stored candles of this pair and interval.
+pub async fn count_candles(pool: &PgPool, symbol: &str, interval: Interval) -> sqlx::Result<usize> {
+    let n: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM market.candles WHERE symbol = $1 AND interval = $2",
+    )
+    .bind(symbol)
+    .bind(interval.as_str())
+    .fetch_one(pool)
+    .await?;
+    Ok(usize::try_from(n).unwrap_or(0))
+}
+
+/// Stored candles opening at or after `from`, oldest first.
+pub async fn load_candles_since(
+    pool: &PgPool,
+    symbol: &str,
+    interval: Interval,
+    from: DateTime<Utc>,
+) -> sqlx::Result<Vec<Candle>> {
+    let rows: Vec<CandleRow> = sqlx::query_as(
+        "SELECT open_time, close_time, open, high, low, close, volume, quote_volume, trades
+         FROM market.candles WHERE symbol = $1 AND interval = $2 AND open_time >= $3
+         ORDER BY open_time",
+    )
+    .bind(symbol)
+    .bind(interval.as_str())
+    .bind(from)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().map(candle_from_row).collect())
+}
+
+/// Marks the backfill finished; `oldest` is the earliest candle seen and
+/// `target_bars` the target it ran against.
 pub async fn record_backfill(
     pool: &PgPool,
     symbol: &str,
     interval: Interval,
     oldest: Option<DateTime<Utc>>,
     completed_at: DateTime<Utc>,
+    target_bars: usize,
 ) -> sqlx::Result<()> {
     sqlx::query(
-        "INSERT INTO market.history_backfills (symbol, interval, oldest_open_time, completed_at)
-         VALUES ($1, $2, $3, $4)
+        "INSERT INTO market.history_backfills
+             (symbol, interval, oldest_open_time, completed_at, target_bars)
+         VALUES ($1, $2, $3, $4, $5)
          ON CONFLICT (symbol, interval) DO UPDATE SET
-             oldest_open_time = EXCLUDED.oldest_open_time, completed_at = EXCLUDED.completed_at",
+             oldest_open_time = EXCLUDED.oldest_open_time, completed_at = EXCLUDED.completed_at,
+             target_bars = EXCLUDED.target_bars",
     )
     .bind(symbol)
     .bind(interval.as_str())
     .bind(oldest)
     .bind(completed_at)
+    .bind(i32::try_from(target_bars).unwrap_or(i32::MAX))
     .execute(pool)
     .await?;
     Ok(())
