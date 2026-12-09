@@ -191,6 +191,11 @@ Go filters by owner and account UUID, accepting paper/USDT accounts, using
 `paper_balance` until mark-to-market equity exists. Unknown/foreign/unsupported
 accounts share 404. Engine deadline: four seconds within auth's five seconds.
 
+`GET /v1/ideas/scorecard[?market=spot|futures][&strategy_id=...]` (same
+session policy, no account) returns honest Triple-Barrier results of resolved
+ideas per strategy, market and window, plus the latest walk-forward backtest
+(`latest_backtest`, `null` before the first run); see INTELLIGENCE.md 6.3.
+
 `GET /v1/ideas` (same session policy) lists active trade ideas.
 `?market=spot|futures[&symbol=BTCUSDT]` returns unsized ideas.
 `?account_id=<uuid>[&symbol=...]` also sends the owned account's equity, saved

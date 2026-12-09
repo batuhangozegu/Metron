@@ -2,7 +2,7 @@
 
 6 December 2026
 
-Status: **Experimental specification. Phase 1 (deep history and futures telemetry) and phase 2 (signal engine, veto gates, safe leverage, `IdeasService` and `GET /v1/ideas`) are built; phases 3–8 are planned.** Follows completion of first-release roadmap steps 0–8 in [ROADMAP.md](ROADMAP.md).
+Status: **Experimental specification. Phase 1 (deep history and futures telemetry) and phase 2 (signal engine, veto gates, safe leverage, `IdeasService` and `GET /v1/ideas`) are built; phase 3 (Triple-Barrier resolver, Wilson calibration, walk-forward backtester, forecasting baselines and `GET /v1/ideas/scorecard`) is built; phases 4–8 are planned.** Follows completion of first-release roadmap steps 0–8 in [ROADMAP.md](ROADMAP.md).
 
 This document specifies **Metron Intelligence**: the architecture, mathematical models, security boundaries, data contracts and eight-phase implementation plan that unify the experimental trade-ideas outline in [README.md](../README.md#experimental-trade-ideas-planned-not-built) with the portfolio regime, correlation and trade-history commentary goals in [FEATURES.md](FEATURES.md).
 
@@ -291,6 +291,16 @@ Standard train/test splits leak future information when trade labels span `48` h
   - Sample size $N_{\text{OOS}} \ge 60$ trades,
   - Net after-cost expectancy $E[R]_{\text{OOS}} \ge +0.15R$,
   - Profit Factor $\ge 1.25$, and maximum cumulative R-drawdown $\le 12R$.
+
+### 6.3 Phase 3 As Built
+
+- **Resolver** (`engine/src/ideas/resolver.rs`): after every market sync it walks each `active` idea over the closed hourly candles opened since `published_at`. A candle touching both barriers is a stop; a gap through the stop fills at the candle open, a target fills at the target exactly; the vertical barrier expires at the close of the candle ending at `expires_at`. Only the outcome columns (`status`, `resolved_at`, `exit_price`, `net_r`, `mfe_r`, `mae_r`, `costs`) are written, and only while the row is still `active`.
+- **Costs:** round trip = taker fee (`20` bps spot, `10` bps futures) + `spread_bps` + `2 × slippage_bps`, using the liquidity stored on the idea at publication (`entry_spread_bps`, `entry_slippage_bps`; `10` bps each when unknown). Futures pay the settled funding rates in `(published_at, exit]` from `market.funding_rates` (keyless `fapi/v1/fundingRate`, one year backfilled). The breakdown is stored in `costs`.
+- **History:** the hourly backfill target is `8,760` bars (one year); existing installs extend backwards once (`market.history_backfills.target_bars`).
+- **Calibration:** a win is `net_r > 0`. Tiers are `68–74`, `75–82`, `83–100`; a tier is `calibrated` once it has `30` resolved **live** ideas of the same strategy and market, and new ideas then store `calibrated_win_prob_low` (Wilson 95% lower bound). Backtest tiers are reported separately and never feed live calibration.
+- **Baselines** (`engine/src/ideas/baselines.rs`) run only in backtests (`scorer::comparison_models`); live publishing stays `mtf_structural_v1`. `ridge_arx_v1` omits the lagged BTC return and funding regressors (no history in `SymbolContext`) and refits on the last 60 days of labelled hours at each evaluation. `holt_damped_v1` scales one-step residual quantiles by $\sqrt{24}$ instead of $\sigma_{\text{YZ}}$; because damping caps the trend forecast, it fires mainly on accelerations and therefore rarely. Both map their own threshold to a raw score of exactly `68`.
+- **Backtester** (`engine/src/ideas/backtest.rs`): decisions every 4 hours on a shared UTC grid, the same features, regimes, vetoes, barriers, live-style dedup and resolver rules. All models are causal, so the train window is the history a fold could have used; folds roll every 30 days. Historical order books are not stored, so today's spread and slippage stand in for the whole history, and open interest is absent. Runs ~15 minutes after start-up when none finished in the last day, then daily, one at a time; `IdeasService/RunBacktest` runs one on demand (not exposed by the public API). `min_folds` counts folds that contain at least one test trade.
+- **API:** `GET /v1/ideas/scorecard[?market=spot|futures][&strategy_id=…]` (same session policy as `/v1/ideas`) returns live scorecards per strategy, market and window (`30d`, `90d`, `all`) with tiers and coin-class breakdowns, plus `latest_backtest` (`null` before the first run).
 
 ---
 
