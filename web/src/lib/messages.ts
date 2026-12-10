@@ -17,9 +17,11 @@ import trAccounts from "@/messages/tr/accounts.json";
 
 import alerts from "@/messages/en/alerts.json";
 import trAlerts from "@/messages/tr/alerts.json";
+import ideas from "@/messages/en/ideas.json";
+import trIdeas from "@/messages/tr/ideas.json";
 
-const messages = { common, overview, check, markets, portfolio, rules, auth, accounts, alerts };
-const turkish = { common: trCommon, overview: trOverview, check: trCheck, markets: trMarkets, portfolio: trPortfolio, rules: trRules, auth: trAuth, accounts: trAccounts, alerts: trAlerts };
+const messages = { common, overview, check, markets, portfolio, rules, auth, accounts, alerts, ideas };
+const turkish = { common: trCommon, overview: trOverview, check: trCheck, markets: trMarkets, portfolio: trPortfolio, rules: trRules, auth: trAuth, accounts: trAccounts, alerts: trAlerts, ideas: trIdeas };
 export type Locale = "en" | "tr";
 export const localeCookie = "metron-locale";
 export function parseLocale(value: string | undefined): Locale { return value === "tr" ? "tr" : "en"; }
@@ -29,7 +31,7 @@ type SameKeys = { [N in keyof typeof messages]:
   Exclude<keyof (typeof messages)[N], keyof (typeof turkish)[N]> extends never
     ? Exclude<keyof (typeof turkish)[N], keyof (typeof messages)[N]> extends never ? true : false
     : false };
-const sameKeys: SameKeys = { common: true, overview: true, check: true, markets: true, portfolio: true, rules: true, auth: true, accounts: true, alerts: true };
+const sameKeys: SameKeys = { common: true, overview: true, check: true, markets: true, portfolio: true, rules: true, auth: true, accounts: true, alerts: true, ideas: true };
 void sameKeys;
 export type MessageNamespace = keyof typeof messages;
 export type MessageKey<N extends MessageNamespace> = keyof (typeof messages)[N] & string;

@@ -7,7 +7,7 @@ import { getMessages } from "@/lib/messages";
 import { cn } from "@/lib/utils";
 
 const routes = [
-  ["/", "nav.overview"], ["/check", "nav.check"], ["/markets", "nav.markets"],
+  ["/", "nav.overview"], ["/check", "nav.check"], ["/ideas", "nav.ideas"], ["/markets", "nav.markets"],
   ["/portfolio", "nav.portfolio"], ["/alerts", "nav.alerts"], ["/rules", "nav.rules"],
 ] as const;
 
