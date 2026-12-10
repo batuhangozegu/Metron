@@ -50,6 +50,8 @@ export interface OrderRequest {
   side: "long" | "short";
   manual_stop?: string;
   leverage?: number;
+  /** Sent to POST /orders only; /risk/check uses strict JSON and rejects it. */
+  idea_id?: string;
 }
 
 export interface Position {
@@ -98,6 +100,8 @@ export function tradingError(error: unknown, locale: Locale): string {
     exchange_unavailable: "error.exchange_unavailable", binance_unavailable: "error.exchange_unavailable",
     invalid_keys: "error.invalid_keys", binance_invalid_keys: "error.invalid_keys",
     exchange_stop_failed: "error.exchange_stop_failed",
+    idea_not_found: "error.idea_not_found", idea_mismatch: "error.idea_mismatch", idea_expired: "error.idea_expired",
+    paper_graduation_required: "error.paper_graduation_required", live_account_required: "error.live_account_required",
   } as const;
   if (code && Object.hasOwn(known, code)) return getMessages("check", locale)(known[code as keyof typeof known]);
   if (error instanceof ApiError && error.data && typeof error.data === "object") {

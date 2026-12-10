@@ -2,7 +2,11 @@
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
+import { IdeaGraduation } from "@/components/metron/idea-graduation";
+import { ideaAccount, ideaAttachment, ideaPrefill, validIdeaId } from "@/lib/check-idea";
+import type { GraduationStatus, IdeaDetail } from "@/lib/idea-contract";
+import { IdeaBanner } from "./idea-banner";
 import { ClassTag } from "@/components/metron";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/components/metron/auth-provider";
@@ -67,12 +71,46 @@ export function CheckScreen() {
     ?? markets?.find(market => market.symbol === "BTCUSDT") ?? markets?.[0];
   const futures = account?.market === "futures";
 
+  const params = useSearchParams();
+  const ideaParam = params.get("idea");
+  const accountParam = params.get("account");
+  const ideaId = validIdeaId(ideaParam) ? ideaParam : null;
+  const [loadedIdea, setLoadedIdea] = useState<{ id: string; idea: IdeaDetail | null; error: unknown } | null>(null);
+  const [now] = useState(Date.now);
+  const [graduationSeed, setGraduationSeed] = useState<GraduationStatus | null>(null);
+  const [graduationKey, setGraduationKey] = useState(0);
+  const prefilled = useRef<string | null>(null);
+  useEffect(() => {
+    if (!ideaId) return;
+    const controller = new AbortController();
+    apiRequest<{ idea: IdeaDetail }>(`/ideas/${encodeURIComponent(ideaId)}`, undefined, controller.signal).then(
+      data => { if (!controller.signal.aborted) setLoadedIdea({ id: ideaId, idea: data.idea, error: null }); },
+      error => { if (!controller.signal.aborted) setLoadedIdea({ id: ideaId, idea: null, error }); });
+    return () => controller.abort();
+  }, [ideaId]);
+  const ideaState = ideaId && loadedIdea?.id === ideaId ? loadedIdea : null;
+  const idea = ideaState?.idea ?? null;
+  const ideaAccountMatch = idea && accounts ? ideaAccount(accounts, idea, accountParam) : undefined;
+  useEffect(() => {
+    if (!idea || !accounts || !markets || prefilled.current === idea.id) return;
+    prefilled.current = idea.id;
+    const prefill = ideaPrefill(idea);
+    if (ideaAccountMatch) setSelectedId(ideaAccountMatch.id);
+    setSymbol(prefill.symbol); setSide(prefill.side); setStop(prefill.stop); setLeverage(prefill.leverage);
+    setConfirming(false); setCheck(null); setCheckedOrder(null); setError(null); setInvalid(false); setGraduationSeed(null);
+  }, [idea, accounts, markets, ideaAccountMatch, setSelectedId]);
+  const attachment = ideaAttachment(idea, account && market ? { market: account.market ?? "spot", symbol: market.symbol, side: futures ? side : "long" } : null, now);
+  const attachedIdeaId = attachment === "attached" && idea ? idea.id : undefined;
+  const leverageCap = idea && attachment === "attached" && futures ? ideaPrefill(idea).leverageCap : 125;
+  const missingSymbol = idea && markets && !markets.some(item => item.symbol === idea.symbol);
+  const showGraduation = account?.type === "live" && (attachedIdeaId !== undefined || graduationSeed?.account_id === account.id);
+
   function invalidate() { setConfirming(false); setCheck(null); setCheckedOrder(null); setError(null); setInvalid(false); }
 
   async function runCheck(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (pending.current || !account || !market) return;
-    if ((stop && !validStop(stop)) || (futures && (!/^\d{1,3}$/.test(leverage) || Number(leverage) < 1 || Number(leverage) > 125))) {
+    if ((stop && !validStop(stop)) || (futures && (!/^\d{1,3}$/.test(leverage) || Number(leverage) < 1 || Number(leverage) > leverageCap))) {
       setInvalid(true); return;
     }
     pending.current = true;
@@ -89,7 +127,7 @@ export function CheckScreen() {
       const result = await apiRequest<CheckResponse>("/risk/check", { ...order, entry_price: latest.price }, signal);
       if (signal.aborted) return;
       setCheck(result);
-      setCheckedOrder(order);
+      setCheckedOrder(attachedIdeaId ? { ...order, idea_id: attachedIdeaId } : order);
       setMarkets(data.markets.filter(item => item.quote_asset === "USDT" && item.coin_class !== "stable"));
     } catch (error) {
       if (lifetime.current?.signal.aborted) return;
@@ -123,6 +161,8 @@ export function CheckScreen() {
       if (blocked) setCheck(blocked);
       else {
         setError(error);
+        const graduation = error instanceof ApiError && error.data && typeof error.data === "object" ? (error.data as { graduation?: GraduationStatus }).graduation : undefined;
+        if (tradingErrorCode(error) === "paper_graduation_required" && graduation) { setGraduationSeed(graduation); setGraduationKey(key => key + 1); }
         if (tradingErrorCode(error) === "live_confirmation_required" && requiresLiveConfirmation(account)) setConfirming(true);
       }
       void history.reload(lifetime.current?.signal);
@@ -137,6 +177,13 @@ export function CheckScreen() {
   if (!market) return <div className="flex flex-col items-start gap-3"><p className="text-muted">{t("noMarkets")}</p><Button onClick={() => void loadMarkets()}>{t("retry")}</Button></div>;
 
   return <div className="flex min-w-0 flex-wrap items-start gap-6">
+    {ideaId === null && ideaParam !== null && <p role="alert" className="w-full text-limit">{t("idea.invalidLink")}</p>}
+    {ideaId !== null && !ideaState && <p role="status" className="w-full text-muted">{t("idea.loading")}</p>}
+    {ideaState?.error != null && <div className="flex w-full flex-wrap items-center gap-3"><p role="alert" className="text-limit">{tradingError(ideaState.error, locale)}</p><Button variant="outline" onClick={() => router.replace("/check")}>{t("idea.clear")}</Button></div>}
+    {idea && <div className="flex w-full flex-col gap-2">
+      <IdeaBanner idea={idea} attachment={attachment} locale={locale} noAccount={!ideaAccountMatch} accountMarket={account.market ?? "spot"} onClear={() => router.replace("/check")} />
+      {missingSymbol && <p role="alert" className="text-small text-caution">{t("idea.symbolMissing", { symbol: idea.symbol })}</p>}
+    </div>}
     <form aria-label={t("order")} onSubmit={runCheck} aria-busy={busy !== null} className="min-w-0 flex-[1_1_320px] rounded-card border border-line bg-surface p-card">
       <fieldset disabled={busy !== null} className="flex min-w-0 flex-col gap-5">
         <h1 className="text-heading">{t("order")}</h1>
@@ -153,7 +200,7 @@ export function CheckScreen() {
           <select id="side" className={control} value={futures ? side : "long"} onChange={event => { setSide(event.target.value as "long" | "short"); invalidate(); }}><option value="long">{t("long")}</option>{futures && <option value="short">{t("short")}</option>}</select>
         </div>
         <div className="flex flex-col gap-2"><label htmlFor="manual-stop" className="text-small text-muted">{t("manualStop")}</label><input id="manual-stop" inputMode="decimal" className={`${control} num`} value={stop} onChange={event => { setStop(event.target.value); invalidate(); }} aria-describedby="stop-hint" /><p id="stop-hint" className="text-small text-subtle">{t("stopHint")}</p></div>
-        {futures && <div className="flex flex-col gap-2"><label htmlFor="leverage" className="text-small text-muted">{t("leverage")}</label><input id="leverage" type="number" min="1" max="125" step="1" required className={`${control} num`} value={leverage} onChange={event => { setLeverage(event.target.value); invalidate(); }} /></div>}
+        {futures && <div className="flex flex-col gap-2"><label htmlFor="leverage" className="text-small text-muted">{t("leverage")}</label><input id="leverage" type="number" min="1" max={leverageCap} step="1" required className={`${control} num`} value={leverage} onChange={event => { setLeverage(event.target.value); invalidate(); }} aria-describedby={idea && attachment === "attached" ? "leverage-hint" : undefined} />{idea && attachment === "attached" && <p id="leverage-hint" className="text-small text-subtle">{t("idea.maxSafe", { value: leverageCap })}</p>}</div>}
         <p className="text-small text-subtle">{t("previewNote")}</p>
         {invalid && <p role="alert" className="text-small text-limit">{t("invalid")}</p>}
         <Button type="submit">{t(busy === "check" ? "checking" : "runCheck")}</Button>
@@ -161,6 +208,7 @@ export function CheckScreen() {
     </form>
     <section aria-label={t("results")} className="flex min-w-0 flex-[999_1_600px] flex-col gap-4">
       {error !== null && <p role="alert" className="text-limit">{tradingError(error, locale)}</p>}
+      {showGraduation && <IdeaGraduation key={`${account.id}:${graduationKey}`} accountId={account.id} locale={locale} seed={graduationSeed} />}
       {check ? <CheckResult live={account.type === "live"} locale={locale} check={check} busy={busy === "order"} onOpen={() => void openOrder()} /> : <p role="status" className="rounded-card border border-line bg-surface p-card text-muted">{t(busy === "check" ? "checking" : "awaitingCheck")}</p>}
       <RiskCheckHistory checks={history.checks} error={history.error} onRetry={() => void history.reload(lifetime.current?.signal)} />
     </section>
