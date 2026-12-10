@@ -423,6 +423,40 @@ Every guard rail in [README.md](../README.md#experimental-trade-ideas-planned-no
    - **Multi-day discipline span:** Qualifying paper idea trades must span **at least 3 distinct UTC calendar days**, preventing rushed single-session bypasses.
    - **Clean active brakes & explicit opt-in:** Zero active `daily_loss` or `weekly_loss` brake blocks at order time, plus a recorded one-time acknowledgement (`ideas_live_unlocked_at` on `app.accounts`) alongside the existing mainnet confirmation (`confirm_live: true`).
 
+### 10.1 Phase 4 Contract
+
+Migration `db/app/00008_trade_ideas_tracking.sql`. All endpoints need a full session and return `Cache-Control: no-store`; errors keep each package's existing shape (`/v1/orders` uses the trading error object with `code`, `error_tr`).
+
+**Qualifying paper idea trade** (per user and market): a row of `app.positions` on one of the user's `paper` accounts whose `market` matches, with `idea_id IS NOT NULL`, `status = 'closed'`, and at least one of `close_reason = 'stop'`, `closed_at - opened_at >= interval '15 minutes'`, `abs(realized_pnl) >= 0.5 * initial_risk`. `qualifying_trades` counts distinct `idea_id`s among them; `distinct_days` counts distinct UTC dates of their `opened_at`. `criteria_met` = `qualifying_trades >= 5 AND distinct_days >= 3`. `brakes_clear` = the account's daily and weekly realized loss are both below the saved profile's limits (the numbers `GET /v1/accounts/{id}/risk-status` shows).
+
+`GET /v1/ideas/{id}` (no account; any status) → `200 {"idea": IdeaDetail}`, 400 `invalid_input` for a malformed id, 404 `idea_not_found`:
+
+```json
+{"idea": {"id": "…", "symbol": "BTCUSDT", "market": "futures", "side": "long", "strategy_id": "mtf_structural_v1",
+  "raw_score": 77, "calibrated_win_prob_low": null, "regime": "trend", "setup": "pullback", "coin_class": "core",
+  "reference_entry": "97000.5", "atr": "2100", "stop_price": "94900", "target_price": "101200", "max_safe_leverage": 6,
+  "reasons": [{"factor_id": "mtf_trend", "score": 30, "max_score": 35, "metrics": {}, "message_en": "…", "message_tr": "…"}],
+  "status": "active", "published_at": "2026-12-10T08:00:00Z", "expires_at": "2026-12-12T08:00:00Z",
+  "resolved_at": null, "exit_price": null, "net_r": null}}
+```
+
+`GET /v1/accounts/{id}/idea-graduation` → `200 GraduationStatus` (404 `account_not_found` like risk-status):
+
+```json
+{"account_id": "…", "account_type": "live", "market": "spot",
+ "required": {"trades": 5, "days": 3, "min_hold_minutes": 15, "min_abs_r": "0.5"},
+ "qualifying_trades": 3, "distinct_days": 2, "criteria_met": false, "brakes_clear": true,
+ "unlocked_at": null, "eligible": false}
+```
+
+`unlocked_at` is always `null` on paper accounts. `eligible` is `true` on paper accounts (no lock) and on live accounts only when `criteria_met && brakes_clear && unlocked_at != null`.
+
+`POST /v1/accounts/{id}/idea-graduation/unlock` (body `{}`) records the one-time acknowledgement and returns the new `GraduationStatus`. Idempotent (keeps the first timestamp). 409 `live_account_required` on paper accounts; 422 `paper_graduation_required` with `"graduation": GraduationStatus` while `criteria_met` is false.
+
+`POST /v1/orders` accepts optional `"idea_id": "<uuid>"`. Checks run before execution, in this order: malformed → 400 `invalid_input`; unknown → 404 `idea_not_found`; idea `market`, `symbol` or `side` differs from the account market and the order → 422 `idea_mismatch`; idea not `active` or `expires_at <= now()` → 422 `idea_expired`; live account that is not `eligible` (evaluated inside the account-locked transaction) → 422 `paper_graduation_required` with `"graduation": GraduationStatus`. None of these write an order row. On success and on `risk_blocked` rejections, `idea_id` is stored on `app.orders`, `app.positions` and the order's `app.risk_checks` row. `Position` and `Order` JSON gain `"idea_id": "<uuid>" | null`. The stop and leverage stay the user's: the web prefill uses the idea's `stop_price` and recommended leverage, but the API does not force them.
+
+**Web.** `/ideas` (nav after Check): Spot/Futures tabs, optional account selector (sizes ideas with `account_id`, otherwise `market`), idea cards with score, confidence tier, side, entry/stop/target, leverage, the four-factor breakdown and the check verdict, the run backdrop when the list is empty, and the System Scorecard (`/v1/ideas/scorecard`: live windows, tiers, latest backtest per model). "Open in Check" links to `/check?idea=<id>[&account=<id>]`, which loads `GET /v1/ideas/{id}`, picks a matching-market account, prefills pair, side, manual stop and leverage, sends `idea_id` with the order, and shows `GraduationStatus` (progress and the unlock button) for live accounts and on `paper_graduation_required`.
+
 ---
 
 ## 11. Data Schemas and Service Contracts
