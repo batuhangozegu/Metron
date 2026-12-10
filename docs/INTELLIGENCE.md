@@ -2,7 +2,7 @@
 
 6 December 2026
 
-Status: **Experimental specification. Phase 1 (deep history and futures telemetry) and phase 2 (signal engine, veto gates, safe leverage, `IdeasService` and `GET /v1/ideas`) are built; phase 3 (Triple-Barrier resolver, Wilson calibration, walk-forward backtester, forecasting baselines and `GET /v1/ideas/scorecard`) is built; phases 4–8 are planned.** Follows completion of first-release roadmap steps 0–8 in [ROADMAP.md](ROADMAP.md).
+Status: **Experimental specification. Phase 1 (deep history and futures telemetry) and phase 2 (signal engine, veto gates, safe leverage, `IdeasService` and `GET /v1/ideas`) are built; phase 3 (Triple-Barrier resolver, Wilson calibration, walk-forward backtester, forecasting baselines and `GET /v1/ideas/scorecard`) is built; phase 4 (web `/ideas` desk, `/check` idea prefill and the paper graduation lock, section 10.1) is built; phases 5–8 are planned.** Follows completion of first-release roadmap steps 0–8 in [ROADMAP.md](ROADMAP.md).
 
 This document specifies **Metron Intelligence**: the architecture, mathematical models, security boundaries, data contracts and eight-phase implementation plan that unify the experimental trade-ideas outline in [README.md](../README.md#experimental-trade-ideas-planned-not-built) with the portfolio regime, correlation and trade-history commentary goals in [FEATURES.md](FEATURES.md).
 

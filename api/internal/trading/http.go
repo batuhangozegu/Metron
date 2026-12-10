@@ -41,7 +41,7 @@ func ErrorShape(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
 		if path == "/v1/orders" || (strings.HasPrefix(path, "/v1/positions/") && (strings.HasSuffix(path, "/close") || strings.HasSuffix(path, "/stop/retry"))) ||
-			(strings.HasPrefix(path, "/v1/accounts/") && strings.HasSuffix(path, "/positions")) {
+			(strings.HasPrefix(path, "/v1/accounts/") && (strings.HasSuffix(path, "/positions") || strings.HasSuffix(path, "/idea-graduation") || strings.HasSuffix(path, "/idea-graduation/unlock"))) {
 			w = contractWriter{w}
 		}
 		next.ServeHTTP(w, r)
@@ -111,6 +111,16 @@ func respondError(w http.ResponseWriter, err error, e Execution) {
 		code, id, en, tr = 404, "position_not_found", "Position not found.", "Pozisyon bulunamadı."
 	case errors.Is(err, ErrClosed):
 		code, id, en, tr = 409, "position_closed", "Position is already closed.", "Pozisyon zaten kapalı."
+	case errors.Is(err, ErrIdeaNotFound):
+		code, id, en, tr = 404, "idea_not_found", "Trade idea not found.", "İşlem fikri bulunamadı."
+	case errors.Is(err, ErrIdeaMismatch):
+		code, id, en, tr = 422, "idea_mismatch", "The order does not match the idea's market, symbol or side.", "Emir, fikrin piyasası, işlem çifti veya yönüyle uyuşmuyor."
+	case errors.Is(err, ErrIdeaExpired):
+		code, id, en, tr = 422, "idea_expired", "This trade idea is no longer active.", "Bu işlem fikri artık geçerli değil."
+	case errors.Is(err, ErrLiveRequired):
+		code, id, en, tr = 409, "live_account_required", "Only live accounts need the idea unlock.", "Fikir kilidi yalnızca canlı hesaplar için geçerlidir."
+	case errors.Is(err, ErrGraduation):
+		code, id, en, tr = 422, "paper_graduation_required", "Complete the paper graduation rule before opening live trades from ideas.", "Fikirlerden canlı işlem açmadan önce kağıt işlem mezuniyet kuralını tamamlayın."
 	case errors.Is(err, ErrBlocked):
 		code, id, en, tr = 422, "risk_blocked", "Risk rules block this order.", "Risk kuralları bu emri engelliyor."
 	case errors.Is(err, ErrQuantity):
@@ -125,6 +135,11 @@ func respondError(w http.ResponseWriter, err error, e Execution) {
 		code, id, en, tr = 400, "invalid_input", "Invalid risk input, stop or leverage.", "Geçersiz risk girdisi, stop veya kaldıraç."
 	case status.Code(err) == codes.NotFound:
 		code, id, en, tr = 404, "symbol_not_found", "Symbol not found.", "İşlem çifti bulunamadı."
+	}
+	var graduation GraduationError
+	if errors.As(err, &graduation) {
+		httpjson.Write(w, code, map[string]any{"error": wireError{id, en, tr}, "code": id, "error_tr": tr, "graduation": graduation.Status})
+		return
 	}
 	if e.Check != nil {
 		failure(w, code, id, en, tr, checkJSON(e))

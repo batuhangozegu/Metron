@@ -42,6 +42,9 @@ type memoryStore struct {
 	checks    []string
 	failCheck bool
 	profile   *risk.Profile
+	ideas     map[string]IdeaRef
+	progress  Progress
+	checkIdea map[string]*string
 }
 
 type memoryTx struct {
@@ -97,7 +100,7 @@ func (tx *memoryTx) Account() risk.Account {
 	return risk.Account{Equity: tx.balance.String(), Market: tx.s.market, Profile: tx.s.profile}
 }
 
-func (tx *memoryTx) RecordCheck(_ context.Context, body risk.Request, _ *enginev1.CheckResponse, orderID string) error {
+func (tx *memoryTx) RecordCheck(_ context.Context, body risk.Request, _ *enginev1.CheckResponse, orderID string, ideaID *string) error {
 	if tx.s.failCheck {
 		return errors.New("private check write failure")
 	}
@@ -105,6 +108,10 @@ func (tx *memoryTx) RecordCheck(_ context.Context, body risk.Request, _ *enginev
 		return errors.New("unexpected audit input")
 	}
 	tx.checks = append(tx.checks, orderID)
+	if tx.s.checkIdea == nil {
+		tx.s.checkIdea = map[string]*string{}
+	}
+	tx.s.checkIdea[orderID] = ideaID
 	return nil
 }
 func (tx *memoryTx) Snapshot(_ context.Context, _ string) (risk.Account, error) {

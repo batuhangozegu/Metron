@@ -62,6 +62,8 @@ func run(log *slog.Logger) error {
 	var riskAccounts risk.Accounts
 	var riskStore risk.Store
 	var tradingStore trading.Store
+	var ideaStore ideas.Store
+	var graduationStore trading.GraduationStore
 	var portfolioStore *portfolio.Postgres
 	var alertStore alerts.Store
 	// No implicit database password. With no URL, health and the HTTP server
@@ -92,6 +94,8 @@ func run(log *slog.Logger) error {
 				riskAccounts = risk.Postgres{Pool: pool}
 				riskStore = risk.Postgres{Pool: pool}
 				tradingStore = trading.Postgres{Pool: pool}
+				ideaStore = ideas.Postgres{Pool: pool}
+				graduationStore = trading.GraduationPostgres{Pool: pool}
 				portfolioStore = &portfolio.Postgres{Pool: pool}
 				alertStore = alerts.Postgres{Pool: pool}
 			}
@@ -165,7 +169,8 @@ func run(log *slog.Logger) error {
 		alerts.Service{Store: alertStore, Symbols: symbols}.Mount(r)
 		accounts.Service{Store: accountStore, Live: liveService}.Mount(r)
 		riskService.Mount(r)
-		ideas.Service{Accounts: riskService.Accounts, Engine: enginev1.NewIdeasServiceClient(conn), Tickers: tickers}.Mount(r)
+		ideas.Service{Accounts: riskService.Accounts, Engine: enginev1.NewIdeasServiceClient(conn), Tickers: tickers, Store: ideaStore}.Mount(r)
+		trading.GraduationService{Store: graduationStore, Accounts: riskService.Accounts}.Mount(r)
 		tradingService.Mount(r)
 		portfolioService.Mount(r)
 	})

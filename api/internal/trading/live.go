@@ -141,6 +141,11 @@ func (s Service) openLive(ctx context.Context, tx Transaction, body Request) (Ex
 		return result, err
 	}
 	account.Equity = balance.Total.String()
+	if body.IdeaID != nil {
+		if err := s.requireGraduation(ctx, tx, body.AccountID, account); err != nil {
+			return result, err
+		}
+	}
 	check, err := s.Risk.Evaluate(ctx, body.riskRequest(price.String()), account)
 	if err != nil {
 		return result, err
@@ -164,7 +169,7 @@ func (s Service) openLive(ctx context.Context, tx Transaction, body Request) (Ex
 	}
 	now := s.now()
 	stopText := stop.String()
-	order := Order{ID: newID(), AccountID: body.AccountID, Symbol: body.Symbol, Side: body.Side, Kind: "market", Purpose: "open", Quantity: quantity.String(), Leverage: &leverage, Stop: &stopText, Status: "rejected", CreatedAt: now}
+	order := Order{ID: newID(), AccountID: body.AccountID, Symbol: body.Symbol, Side: body.Side, Kind: "market", Purpose: "open", Quantity: quantity.String(), Leverage: &leverage, Stop: &stopText, Status: "rejected", IdeaID: body.IdeaID, CreatedAt: now}
 	reject := func(reason error) (Execution, error) {
 		if !quantity.IsPositive() {
 			order.Quantity = "0.00000001"
@@ -172,7 +177,7 @@ func (s Service) openLive(ctx context.Context, tx Transaction, body Request) (Ex
 		if err := tx.Reject(ctx, order); err != nil {
 			return result, err
 		}
-		if err := tx.RecordCheck(ctx, body.riskRequest(price.String()), check, order.ID); err != nil {
+		if err := tx.RecordCheck(ctx, body.riskRequest(price.String()), check, order.ID, body.IdeaID); err != nil {
 			return result, err
 		}
 		if err := tx.Commit(ctx); err != nil {
@@ -269,13 +274,13 @@ func (s Service) openLive(ctx context.Context, tx Transaction, body Request) (Ex
 	fill.ID, fill.OrderID, fill.CreatedAt = newID(), order.ID, now
 	pending := "Exchange stop placement pending / Borsa stop emri bekleniyor"
 	p := Position{ID: id, AccountID: body.AccountID, Symbol: body.Symbol, Side: body.Side, Quantity: fill.Quantity, EntryPrice: fill.Price, Stop: stopText, Leverage: &leverage, CoinClass: check.CoinClass,
-		InitialRisk: actual.AvgPrice.Sub(stop).Abs().Mul(held).String(), Status: "open", OpenedAt: now, ExchangeEntryOrderID: &actual.OrderID, ExchangeStop: &ExchangeStop{Status: "failed", Error: &pending}}
+		InitialRisk: actual.AvgPrice.Sub(stop).Abs().Mul(held).String(), Status: "open", OpenedAt: now, IdeaID: body.IdeaID, ExchangeEntryOrderID: &actual.OrderID, ExchangeStop: &ExchangeStop{Status: "failed", Error: &pending}}
 	result.Order, result.Fill, result.Position = order, fill, p
 	if err = tx.Open(ctx, result); err != nil {
 		s.logger().Error("LIVE FILL DATABASE WRITE FAILED", "account_id", body.AccountID, "order_id", actual.OrderID)
 		return result, err
 	}
-	if err = tx.RecordCheck(ctx, body.riskRequest(price.String()), check, order.ID); err != nil {
+	if err = tx.RecordCheck(ctx, body.riskRequest(price.String()), check, order.ID, body.IdeaID); err != nil {
 		return result, err
 	}
 	// Commit the real fill before placing the protective order. A placement or

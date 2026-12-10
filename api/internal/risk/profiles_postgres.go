@@ -98,7 +98,7 @@ type Execer interface {
 
 // InsertCheck stores the complete engine response, preserving protobuf JSON names.
 // Order callers insert the order first and pass the same transaction here.
-func InsertCheck(ctx context.Context, q Execer, body Request, result *enginev1.CheckResponse, source string, orderID *string) error {
+func InsertCheck(ctx context.Context, q Execer, body Request, result *enginev1.CheckResponse, source string, orderID, ideaID *string) error {
 	encoded, err := MarshalCheck(result)
 	if err != nil {
 		return err
@@ -113,10 +113,10 @@ func InsertCheck(ctx context.Context, q Execer, body Request, result *enginev1.C
 		}
 	}
 	_, err = q.Exec(ctx, `INSERT INTO app.risk_checks
-		(account_id,source,order_id,symbol,side,entry_price,allowed,verdict,failed_rules,caution_rules,profile_source,result)
-		VALUES($1::uuid,$2,$3::uuid,$4,$5,$6::numeric,$7,$8,$9,$10,$11,$12::jsonb)`,
+		(account_id,source,order_id,symbol,side,entry_price,allowed,verdict,failed_rules,caution_rules,profile_source,result,idea_id)
+		VALUES($1::uuid,$2,$3::uuid,$4,$5,$6::numeric,$7,$8,$9,$10,$11,$12::jsonb,$13::uuid)`,
 		body.AccountID, source, orderID, body.Symbol, body.Side, body.EntryPrice, result.Allowed, result.Verdict,
-		failed, caution, ProfileSource(body), encoded)
+		failed, caution, ProfileSource(body), encoded, ideaID)
 	return err
 }
 
@@ -125,7 +125,7 @@ func (p Postgres) RecordCheck(ctx context.Context, owner, accountID string, body
 		return err
 	}
 	body.AccountID = accountID
-	return InsertCheck(ctx, p.Pool, body, result, "check", nil)
+	return InsertCheck(ctx, p.Pool, body, result, "check", nil, nil)
 }
 
 func (p Postgres) Checks(ctx context.Context, owner, accountID string, limit int) ([]CheckRecord, error) {

@@ -205,6 +205,26 @@ each idea carries `leverage` and the authoritative `check` (same shape as
 are never written to `app.risk_checks`. Errors use `{code, error, error_tr}`:
 400 `invalid_input`, 404 `account_not_found`, 503 `ideas_unavailable`.
 
+Phase 4 adds idea tracking (INTELLIGENCE.md 10.1, migration `00008`):
+
+- `GET /v1/ideas/{id}` returns `{"idea": IdeaDetail}` for any status
+  (decimal strings, `reasons` as stored, UTC timestamps); 400 `invalid_input`,
+  404 `idea_not_found`. `/v1/ideas/scorecard` keeps priority.
+- `POST /v1/orders` takes an optional `idea_id`. Checks, in order: 400
+  `invalid_input`, 404 `idea_not_found`, 422 `idea_mismatch` (market, symbol or
+  side differ), 422 `idea_expired` (not `active` or past `expires_at`), then
+  for live accounts 422 `paper_graduation_required` with a `graduation` object.
+  None of them writes an order. `idea_id` is stored on the order, position and
+  risk check (also for `risk_blocked`); `Order` and `Position` JSON carry
+  `idea_id` (nullable).
+- `GET /v1/accounts/{id}/idea-graduation` returns the `GraduationStatus`; a live
+  account is `eligible` only with 5 distinct qualifying idea trades on 3 UTC
+  days in its market (all of the user's paper accounts count), loss brakes clear
+  (the daily and weekly loss `risk-status` shows, below the profile limits) and
+  the one-time unlock recorded. `POST .../idea-graduation/unlock` (body `{}`)
+  records it idempotently: 409 `live_account_required` on paper accounts, 422
+  `paper_graduation_required` (with `graduation`) until the trade criteria are met.
+
 Example for an account created with `"market":"futures"`:
 
 ```json

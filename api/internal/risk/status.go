@@ -148,3 +148,18 @@ func (p Postgres) ChecksToday(ctx context.Context, owner, id string, now time.Ti
 		Scan(&counts.Run, &counts.Orders, &counts.Blocked)
 	return counts, err
 }
+
+// LossBrakesClear reports whether the realized daily and weekly loss percents
+// that GET /v1/accounts/{id}/risk-status shows are both below the profile limits.
+func LossBrakesClear(account Account) bool {
+	if account.Activity == nil {
+		return false
+	}
+	p := ResolveProfile(account.Profile, nil)
+	below := func(loss, limit string) bool {
+		l, err := decimal.NewFromString(loss)
+		m, err2 := decimal.NewFromString(limit)
+		return err == nil && err2 == nil && l.LessThan(m)
+	}
+	return below(account.Activity.DailyLossPercent, p.DailyLossLimitPercent) && below(account.Activity.WeeklyLossPercent, p.WeeklyLossLimitPercent)
+}

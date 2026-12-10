@@ -29,6 +29,10 @@ var (
 	ErrPrice             = errors.New("price unavailable")
 	ErrUnavailable       = errors.New("trading unavailable")
 	ErrProfileNotAllowed = errors.New("client risk profile not allowed")
+	ErrIdeaNotFound      = errors.New("idea not found")
+	ErrIdeaMismatch      = errors.New("idea does not match order")
+	ErrIdeaExpired       = errors.New("idea expired")
+	ErrLiveRequired      = errors.New("live account required")
 )
 
 type Order struct {
@@ -43,6 +47,7 @@ type Order struct {
 	Stop       *string   `json:"stop"`
 	Status     string    `json:"status"`
 	PositionID *string   `json:"position_id"`
+	IdeaID     *string   `json:"idea_id"`
 	CreatedAt  time.Time `json:"created_at"`
 }
 
@@ -75,6 +80,7 @@ type Position struct {
 	ExitPrice            *string       `json:"exit_price"`
 	RealizedPNL          *string       `json:"realized_pnl"`
 	CloseReason          *string       `json:"close_reason"`
+	IdeaID               *string       `json:"idea_id"`
 	LastPrice            *string       `json:"last_price,omitempty"`
 	UnrealizedPNL        *string       `json:"unrealized_pnl,omitempty"`
 }
@@ -96,6 +102,7 @@ type Request struct {
 	RiskProfile json.RawMessage `json:"risk_profile"`
 	Leverage    *uint32         `json:"leverage"`
 	Quantity    *string         `json:"quantity"`
+	IdeaID      *string         `json:"idea_id"`
 }
 
 func (r Request) riskRequest(price string) risk.Request {
@@ -118,7 +125,10 @@ type Transaction interface {
 	Reject(context.Context, Order) error
 	Open(context.Context, Execution) error
 	Close(context.Context, Execution, decimal.Decimal) error
-	RecordCheck(context.Context, risk.Request, *enginev1.CheckResponse, string) error
+	RecordCheck(context.Context, risk.Request, *enginev1.CheckResponse, string, *string) error
+	// Idea reads market.signal_ideas; IdeaProgress counts the user's qualifying paper trades.
+	Idea(context.Context, string) (IdeaRef, error)
+	IdeaProgress(context.Context) (Progress, error)
 	Commit(context.Context) error
 	Rollback(context.Context) error
 }
@@ -174,7 +184,7 @@ func (s Service) Open(ctx context.Context, owner string, body Request) (Executio
 	if !risk.ValidID(body.AccountID) {
 		return result, risk.ErrAccountNotFound
 	}
-	if owner == "" || (body.Quantity != nil && !risk.ValidQuantity(*body.Quantity)) {
+	if owner == "" || (body.Quantity != nil && !risk.ValidQuantity(*body.Quantity)) || (body.IdeaID != nil && !risk.ValidID(*body.IdeaID)) {
 		return result, ErrInput
 	}
 	validRisk := body.riskRequest("1").Valid()
@@ -196,10 +206,16 @@ func (s Service) Open(ctx context.Context, owner string, body Request) (Executio
 		if !body.riskRequest("1").Valid() {
 			return result, ErrInput
 		}
+		if err := s.checkIdea(ctx, tx, body); err != nil {
+			return result, err
+		}
 		return s.openLive(ctx, tx, body)
 	}
 	if !body.riskRequest("1").Valid() {
 		return result, ErrInput
+	}
+	if err := s.checkIdea(ctx, tx, body); err != nil {
+		return result, err
 	}
 	if s.Exchange == nil {
 		return result, ErrUnavailable
@@ -235,7 +251,7 @@ func (s Service) Open(ctx context.Context, owner string, body Request) (Executio
 	now := s.now()
 	stopText := stop.String()
 	order := Order{ID: newID(), AccountID: body.AccountID, Symbol: body.Symbol, Side: body.Side, Kind: "market", Purpose: "open",
-		Quantity: quantity.String(), Leverage: &leverage, Stop: &stopText, Status: "rejected", CreatedAt: now}
+		Quantity: quantity.String(), Leverage: &leverage, Stop: &stopText, Status: "rejected", IdeaID: body.IdeaID, CreatedAt: now}
 	reject := func(reason error) (Execution, error) {
 		// The schema requires positive rejected quantities, including a zero-size
 		// risk failure. Record the minimum executable base unit in that case.
@@ -245,7 +261,7 @@ func (s Service) Open(ctx context.Context, owner string, body Request) (Executio
 		if err := tx.Reject(ctx, order); err != nil {
 			return result, err
 		}
-		if err := tx.RecordCheck(ctx, body.riskRequest(price.String()), check, order.ID); err != nil {
+		if err := tx.RecordCheck(ctx, body.riskRequest(price.String()), check, order.ID, body.IdeaID); err != nil {
 			return result, err
 		}
 		if err := tx.Commit(ctx); err != nil {
@@ -299,11 +315,11 @@ func (s Service) Open(ctx context.Context, owner string, body Request) (Executio
 	result.Order, result.Fill = order, fill
 	result.Position = Position{ID: id, AccountID: body.AccountID, Symbol: body.Symbol, Side: body.Side,
 		Quantity: quantity.String(), EntryPrice: price.String(), Stop: stopText, Leverage: &leverage, CoinClass: check.CoinClass,
-		InitialRisk: price.Sub(stop).Abs().Mul(quantity).String(), Status: "open", OpenedAt: now}
+		InitialRisk: price.Sub(stop).Abs().Mul(quantity).String(), Status: "open", OpenedAt: now, IdeaID: body.IdeaID}
 	if err := tx.Open(ctx, result); err != nil {
 		return Execution{}, err
 	}
-	if err := tx.RecordCheck(ctx, body.riskRequest(price.String()), check, order.ID); err != nil {
+	if err := tx.RecordCheck(ctx, body.riskRequest(price.String()), check, order.ID, body.IdeaID); err != nil {
 		return Execution{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {

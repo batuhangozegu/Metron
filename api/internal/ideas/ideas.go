@@ -35,6 +35,7 @@ type Service struct {
 	Accounts risk.Accounts
 	Engine   Engine
 	Tickers  market.TickerSource
+	Store    Store
 }
 
 var (
@@ -60,6 +61,7 @@ func engineFailure(w http.ResponseWriter, err error) {
 func (s Service) Mount(r chi.Router) {
 	r.Get("/v1/ideas", s.list)
 	r.Get("/v1/ideas/scorecard", s.scorecard)
+	r.Get("/v1/ideas/{id}", s.detail)
 }
 
 // scorecard serves the engine's honest live outcome statistics. It needs a

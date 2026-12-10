@@ -60,9 +60,9 @@ func (p *postgresTx) Snapshot(ctx context.Context, symbol string) (risk.Account,
 	return a, err
 }
 
-func (p *postgresTx) RecordCheck(ctx context.Context, body risk.Request, result *enginev1.CheckResponse, orderID string) error {
+func (p *postgresTx) RecordCheck(ctx context.Context, body risk.Request, result *enginev1.CheckResponse, orderID string, ideaID *string) error {
 	body.AccountID = p.accountID
-	return risk.InsertCheck(ctx, p.Tx, body, result, "order", &orderID)
+	return risk.InsertCheck(ctx, p.Tx, body, result, "order", &orderID, ideaID)
 }
 
 func (p Postgres) PositionAccount(ctx context.Context, owner *string, id string) (string, string, error) {
@@ -77,14 +77,14 @@ func (p Postgres) PositionAccount(ctx context.Context, owner *string, id string)
 }
 
 const positionColumns = `id::text,account_id::text,symbol,side,quantity::text,entry_price::text,stop::text,
-	leverage,coin_class,initial_risk::text,status,opened_at,closed_at,exit_price::text,realized_pnl::text,close_reason,exchange_entry_order_id,exchange_stop_order_id::text,exchange_stop_status,exchange_stop_error`
+	leverage,coin_class,initial_risk::text,status,opened_at,closed_at,exit_price::text,realized_pnl::text,close_reason,exchange_entry_order_id,exchange_stop_order_id::text,exchange_stop_status,exchange_stop_error,idea_id::text`
 
 func scanPosition(row pgx.Row) (Position, error) {
 	var p Position
 	var stopID *string
 	var stopStatus, stopError *string
 	err := row.Scan(&p.ID, &p.AccountID, &p.Symbol, &p.Side, &p.Quantity, &p.EntryPrice, &p.Stop,
-		&p.Leverage, &p.CoinClass, &p.InitialRisk, &p.Status, &p.OpenedAt, &p.ClosedAt, &p.ExitPrice, &p.RealizedPNL, &p.CloseReason, &p.ExchangeEntryOrderID, &stopID, &stopStatus, &stopError)
+		&p.Leverage, &p.CoinClass, &p.InitialRisk, &p.Status, &p.OpenedAt, &p.ClosedAt, &p.ExitPrice, &p.RealizedPNL, &p.CloseReason, &p.ExchangeEntryOrderID, &stopID, &stopStatus, &stopError, &p.IdeaID)
 	if err != nil {
 		return p, err
 	}
@@ -131,9 +131,9 @@ func (p *postgresTx) OpeningFee(ctx context.Context, id string) (decimal.Decimal
 
 func (p *postgresTx) Reject(ctx context.Context, o Order) error {
 	_, err := p.Exec(ctx, `INSERT INTO app.orders
-		(id,account_id,symbol,side,kind,purpose,quantity,leverage,stop,status,position_id,created_at)
-		VALUES($1::uuid,$2::uuid,$3,$4,$5,$6,$7::numeric,$8,$9::numeric,$10,$11::uuid,$12)`,
-		o.ID, p.accountID, o.Symbol, o.Side, o.Kind, o.Purpose, o.Quantity, o.Leverage, o.Stop, o.Status, o.PositionID, o.CreatedAt)
+		(id,account_id,symbol,side,kind,purpose,quantity,leverage,stop,status,position_id,created_at,idea_id)
+		VALUES($1::uuid,$2::uuid,$3,$4,$5,$6,$7::numeric,$8,$9::numeric,$10,$11::uuid,$12,$13::uuid)`,
+		o.ID, p.accountID, o.Symbol, o.Side, o.Kind, o.Purpose, o.Quantity, o.Leverage, o.Stop, o.Status, o.PositionID, o.CreatedAt, o.IdeaID)
 	return err
 }
 
@@ -154,9 +154,9 @@ func (p *postgresTx) Open(ctx context.Context, e Execution) error {
 	}
 	v := e.Position
 	_, err := p.Exec(ctx, `INSERT INTO app.positions
-		(id,account_id,symbol,side,quantity,entry_price,stop,leverage,coin_class,initial_risk,status,opened_at,exchange_entry_order_id,exchange_stop_order_id,exchange_stop_status,exchange_stop_error)
-		VALUES($1::uuid,$2::uuid,$3,$4,$5::numeric,$6::numeric,$7::numeric,$8,$9,$10::numeric,$11,$12,$13,$14::bigint,$15,$16)`,
-		v.ID, p.accountID, v.Symbol, v.Side, v.Quantity, v.EntryPrice, v.Stop, v.Leverage, v.CoinClass, v.InitialRisk, v.Status, v.OpenedAt, v.ExchangeEntryOrderID, stopOrderID(v), stopStatus(v), stopError(v))
+		(id,account_id,symbol,side,quantity,entry_price,stop,leverage,coin_class,initial_risk,status,opened_at,exchange_entry_order_id,exchange_stop_order_id,exchange_stop_status,exchange_stop_error,idea_id)
+		VALUES($1::uuid,$2::uuid,$3,$4,$5::numeric,$6::numeric,$7::numeric,$8,$9,$10::numeric,$11,$12,$13,$14::bigint,$15,$16,$17::uuid)`,
+		v.ID, p.accountID, v.Symbol, v.Side, v.Quantity, v.EntryPrice, v.Stop, v.Leverage, v.CoinClass, v.InitialRisk, v.Status, v.OpenedAt, v.ExchangeEntryOrderID, stopOrderID(v), stopStatus(v), stopError(v), v.IdeaID)
 	return err
 }
 
