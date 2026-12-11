@@ -8,18 +8,50 @@ The design is entirely new and the scope is more detailed. The main focus is a r
 
 ## Status
 
-The first release (roadmap steps 0–8, plus price alerts) is coded: live market data, accounts with optional 2FA, risk checks with separate spot and futures rule sets, paper trading with stop tracking, saved limits and check history, portfolio tracking and journal, the mobile app, and real Binance spot/USDT-M accounts with exchange-side stops. Real trading on Binance's test environment has not been tried yet; see [ROADMAP.md](docs/ROADMAP.md).
+- **First release (roadmap steps 0–8, plus price alerts): coded.** Live market data, accounts with optional 2FA, risk checks with separate spot and futures rule sets, paper trading with stop tracking, saved limits and check history, portfolio tracking and journal, the mobile app, price alerts, and real Binance spot/USDT-M accounts with exchange-side stops. Real trading on Binance's test environment has not been tried yet; see [ROADMAP.md](docs/ROADMAP.md).
+- **Metron Intelligence (experimental trade ideas): phases 1–4 of 8 built.** Deep history and futures telemetry, the idea engine with safe leverage, honest hit-rate accounting with a walk-forward backtester, and the web Ideas desk with paper graduation. Phases 5–8 (news verification, stress testing, copilot, mobile ideas) are planned; see [INTELLIGENCE.md](docs/INTELLIGENCE.md#12-eight-phase-implementation-roadmap).
 
-## Experimental: trade ideas (planned, not built)
+## What it does
 
-Today Metron suggests a **stop** (ATR-based) and a **position size** for a trade the user has already chosen. It does not yet say *what* to trade. The planned experimental feature adds that step:
+| Area | Web page | What you get |
+| --- | --- | --- |
+| Overview | `/` | Open positions, risk status, discipline counts |
+| Markets | `/markets` | Live prices, coin class, daily ATR(14), suggested stop |
+| Pre-trade check | `/check` | Stop and position size for a chosen trade, every rule's verdict, check history, then the order |
+| Trade ideas | `/ideas` | Ranked spot and futures ideas with reasons, safe leverage and the system's track record |
+| Accounts | `/accounts` | Paper accounts and live Binance spot/USDT-M accounts |
+| Risk rules | `/rules` | Saved per-account limits and loss brakes, coin class rules |
+| Portfolio | `/portfolio` | Equity chart vs BTC, drawdown, statistics by coin class, journal |
+| Alerts | `/alerts` | Price alerts |
+| Settings | `/settings` | Two-factor authentication |
 
-- **Spot buy ideas.** Long-only suggestions for spot accounts: which watched pair looks like a buy now, with entry, ATR stop, target and size from the existing risk engine.
-- **Leveraged futures ideas.** Long or short suggestions for USDT-M accounts. Leverage is not picked for excitement: it follows from the stop distance and risk per trade, so the position never risks more than the account's saved limits allow, and it is capped well below the exchange maximum.
-- **Method.** Time-series analysis of the hourly and daily candles the engine already stores: trend (moving-average slope and crossovers), momentum, volatility regime (ATR percentile) and volume. Each idea carries a confidence score and the reasons behind it. Other methods, such as simple forecasting models, can be compared later through backtests.
-- **Guard rails.** An idea is only a suggestion: it is never sent automatically, it must pass the normal pre-trade check, and it is tried on paper accounts first. Ideas are recorded so their hit rate can be measured honestly. This is not investment advice.
+The Flutter app covers sign-in, markets, the pre-trade check, positions, saved limits and alerts. It does not show trade ideas yet (Intelligence phase 8).
 
-See [INTELLIGENCE.md](docs/INTELLIGENCE.md) for the full research specification, safe-leverage math, multi-source news verification, portfolio stress testing and eight-phase implementation plan.
+## Trade ideas (experimental)
+
+Besides suggesting a stop and size for a trade the user has already chosen, Metron now suggests *what* to trade:
+
+- **Spot ideas** are long-only; **futures ideas** are long or short on USDT-M perpetuals. Each has an entry, ATR stop, a 2R target and a size from the normal risk engine.
+- **Method.** After every market sync the Rust engine scores each watched pair with `mtf_structural_v1`, four factors on hourly and daily candles: multi-timeframe trend, entry timing (trend pullback or volatility squeeze breakout), regime and path efficiency, and volume, strength against BTC and futures positioning. Veto gates run first (stale data, BTC panic, thin order books, crowded funding, overextended price); choppy and panic regimes publish nothing. Only scores of 68/100 or more become ideas, each with bilingual reasons per factor.
+- **Leverage** is not picked for excitement: it is the largest whole number that keeps liquidation safely beyond the stop and the risk within the account's saved limits, capped well below the exchange maximum.
+- **Honest accounting.** Every published idea is resolved against later candles (stop, target or expiry) with fees, spread, slippage and funding deducted. The scorecard shows live hit rate and net R per window; confidence tiers are only called calibrated after 30 resolved live ideas. A daily purged walk-forward backtest compares the model with two simple forecasting baselines.
+- **Guard rails.** An idea is only a suggestion: it is never sent automatically, it goes through `/check` and the normal pre-trade check, and the user's own stop and leverage apply. Ideas can be used on live accounts only after **paper graduation**: 5 genuine paper trades from 5 different ideas in the same market over at least 3 UTC days, no active loss brake, and a one-time explicit unlock. This is not investment advice.
+
+The research behind it, the exact formulas and the remaining phases are in [INTELLIGENCE.md](docs/INTELLIGENCE.md).
+
+## Repository layout
+
+| Folder | Contents |
+| --- | --- |
+| `engine/` | Rust: Binance market data, candles and ATR, risk engine, stop watching, trade ideas, resolver and backtester (gRPC server) |
+| `api/` | Go: REST API, sessions and 2FA, paper and Binance exchanges, portfolio, alerts, ideas |
+| `web/` | Next.js web app (React + TypeScript) |
+| `mobile/` | Flutter app |
+| `proto/` | gRPC contracts between Go and Rust |
+| `db/` | SQL migrations: `market` schema (engine) and `app` schema (API) |
+| `deploy/` | Docker Compose and environment example |
+| `design/` | UI design references |
+| `docs/` | Feature list, architecture, roadmap, risk rules, auth, intelligence |
 
 ## Running locally
 
@@ -72,7 +104,7 @@ Replace sample codes with current authenticator codes; a code cannot be used twi
 
 ## Paper trading with curl
 
-After applying app migrations through `00005`, sign in with the cookie jar above and
+After `task migrate`, sign in with the cookie jar above and
 copy an account ID from `GET /v1/accounts`. The engine must have a fresh class/ATR
 snapshot and Redis must have a latest ticker for the symbol. The API chooses the
 entry price and runs the risk check against the account's actual open positions
@@ -150,7 +182,7 @@ authorize orders or change saved limits. See [RISK.md](docs/RISK.md).
 
 ## Portfolio tracking and journal with curl
 
-Apply app migration `00005_portfolio.sql`, then use the same full session cookie
+With the app migrations applied, use the same full session cookie
 and owned paper account ID as positions. Other users' accounts return 404.
 All amounts and percentages are decimal strings; timestamps are UTC.
 
@@ -180,19 +212,52 @@ skip that account's snapshot and log the failure; trades remain successful.
 Live portfolio valuation returns 503 until all open positions have prices.
 Starting balances for existing accounts are backfilled from settled net PnL.
 
-## Target technology
+## Trade ideas with curl
 
-- **Go:** API gateway, authentication, user/portfolio CRUD, REST endpoints.
-- **Rust:** risk engine, live price feed (WebSocket), PnL/position calculations.
-- **Clients:** web: Next.js (React + TypeScript), mobile: Flutter.
+The engine publishes ideas about 90 seconds after each market sync, once enough
+history has been backfilled. An empty list comes with `last_run`, which explains
+why (regime, vetoes, scores below threshold).
+
+```sh
+# Sized for an account (its market decides spot or futures) ...
+curl -b cookies.txt "$API/v1/ideas?account_id=$ACCOUNT_ID"
+# ... or unsized for a market.
+curl -b cookies.txt "$API/v1/ideas?market=futures"
+IDEA_ID=replace-with-an-idea-id
+curl -b cookies.txt "$API/v1/ideas/$IDEA_ID"
+curl -b cookies.txt "$API/v1/ideas/scorecard?market=spot"
+curl -b cookies.txt "$API/v1/accounts/$ACCOUNT_ID/idea-graduation"
+# Open a paper order from the idea; market, symbol and side must match it.
+curl -b cookies.txt -c cookies.txt -H 'Content-Type: application/json' \
+  -d "{\"account_id\":\"$ACCOUNT_ID\",\"symbol\":\"BTCUSDT\",\"side\":\"long\",\"idea_id\":\"$IDEA_ID\"}" \
+  "$API/v1/orders"
+```
+
+Expired or resolved ideas return 422 `idea_expired`; a mismatch returns 422
+`idea_mismatch`. On a live account the order returns 422
+`paper_graduation_required` with the graduation status until the account is
+eligible; `POST /v1/accounts/{id}/idea-graduation/unlock` records the one-time
+acknowledgement once the paper criteria are met. Live Binance accounts and
+price alerts are documented in [api/README.md](api/README.md).
+
+## Technology
+
+- **Rust** (`engine/`): market data from Binance, risk engine, stop watching, trade ideas and backtests.
+- **Go** (`api/`): REST API, authentication, accounts, orders and portfolio; talks to the engine over gRPC.
+- **PostgreSQL** for data, **Redis** for latest prices.
+- **Clients:** web in Next.js (React + TypeScript), mobile in Flutter.
 
 ## Relationship to v1
 
-No code will be carried over from v1. What will be used as reference: the API contract, the Flyway SQL schema and the risk calculation rules.
+No code was carried over from v1. What was used as reference: the API contract, the Flyway SQL schema and the risk calculation rules.
 
 ## Documents
 
 - [Feature list](docs/FEATURES.md)
 - [Architecture decisions](docs/ARCHITECTURE.md)
 - [First release roadmap](docs/ROADMAP.md)
+- [Risk rules](docs/RISK.md)
+- [Authentication](docs/AUTH.md)
 - [Experimental trade ideas and intelligence](docs/INTELLIGENCE.md)
+- [Live Binance accounts and price alerts](api/README.md)
+- [Web app](web/README.md) and [mobile app](mobile/README.md)
